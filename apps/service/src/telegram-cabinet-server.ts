@@ -534,7 +534,7 @@ async function sharedTrialProxy(id:number,country?:TrialProxyCountry,detail?:num
   const selected=country??'DE';
   const name=selected==='FI'?'Финляндия':'Германия';
   const regional=(links?.regionalLinks??[]).filter(link=>link.country===selected);
-  const shared=(links?.wsLinks??[]).filter(link=>!regional.some(r=>r.url===link.url));
+  const shared=(links?.wsLinks??[]).filter(link=>!(links?.regionalLinks??[]).some(r=>r.url===link.url));
   const rows:Button[][]=[];
   const details:string[]=[];
   function addProxy(link:ProxyWsLink,title:string){
