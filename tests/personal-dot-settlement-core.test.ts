@@ -156,11 +156,24 @@ test('strict trial denies all routes on quota, expiry or DB outage without direc
    let calls=0;
    const result=await resolvePersonalDnsWithSettlement(host,request,()=>route,
     async()=>{if(verdict==='DB_ERROR')throw Error('DB offline');return verdict;},
-    async()=>{throw Error('unexpected settlement');},
+    async(_id,ok)=>{assert.equal(ok,false);return 'RELEASED';},
     async q=>{calls++;return answer(q);},async q=>{calls++;return answer(q);},
     undefined,true);
    assert.equal(isServfail(request,result),true);
    assert.equal(calls,0);
   }
+ }
+});
+
+test('trial counts authenticated attempts even if classifier or resolver fails; revoked answer is suppressed',async()=>{
+ const req=query('example.org');
+ for(const failure of ['policy','upstream','revoked']){
+  const steps:string[]=[];
+  const result=await resolvePersonalDnsWithSettlement(host,req,()=>{steps.push('classify');if(failure==='policy')throw Error('policy');return 'direct';},
+   async()=>{steps.push('reserve');return 'RESERVED';},async(_id,ok)=>{steps.push(ok?'charge':'release');return 'SETTLED';},
+   async()=>{throw Error('unexpected mapped');},async q=>{steps.push('resolve');if(failure==='upstream')throw Error('timeout');return answer(q);},undefined,true,async()=>false);
+  assert.equal(isServfail(req,result),true);
+  assert.deepEqual(steps.slice(0,3),['reserve','charge','classify']);
+  assert.ok(!steps.includes('release'));
  }
 });
