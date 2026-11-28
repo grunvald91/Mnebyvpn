@@ -579,11 +579,12 @@ function renderSharedTrialProxy(data,accesses=[]){
     }else if(regional.length){
       renderProxyBonusBox(slot,{wsLinks:regional,sharedTrial:true});
     }
-    if(shared.length){
+    const unclassified=shared.filter(link=>!regional.some(r=>r.url===link.url));
+    if(unclassified.length){
       const fallback=node('details','trial-shared-proxy-fallback');
       fallback.append(node('summary','','Общие Telegram-прокси · бесплатно без ограничения срока'),
         node('p','','Эти ссылки остаются доступны после пробных суток. Страна выхода не подтверждена для выбора выше.'));
-      renderProxyBonusBox(fallback,{wsLinks:shared,sharedTrial:true});
+      renderProxyBonusBox(fallback,{wsLinks:unclassified,sharedTrial:true});
       slot.append(fallback);
     }
   }
