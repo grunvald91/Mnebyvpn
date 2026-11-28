@@ -31,6 +31,7 @@ async def main():
         def __init__(self): self.calls=0
         async def resolve(self,query):
             self.calls+=1
+            if self.calls==2: raise TimeoutError('synthetic upstream timeout after charge')
             return query[:2]+bytes.fromhex("81800001000100000000")+query[12:]+bytes.fromhex("c00c000100010000003c0004c0000201")
     meter=SignedQueryMeter(LoopbackMeterTransport(cfg["port"]),
         lambda msg:openssl_sign(root/"node.key",msg),
@@ -65,9 +66,9 @@ async def main():
             assert await ask(cfg["hostname"]) is None
         with patch("fi_dns_customer_policy.customer_enabled",return_value=True):
             assert await ask("zzzzzzzzzzzz.fi.mnebyvpn.site") is None
-            for _ in range(2):
-                reply=await ask(cfg["hostname"])
-                assert reply is not None and reply[-4:]==bytes.fromhex("c0000201")
+            reply=await ask(cfg["hostname"])
+            assert reply is not None and reply[-4:]==bytes.fromhex("c0000201")
+            assert await ask(cfg["hostname"]) is None, 'failed upstream must consume final query'
             exhausted=await ask(cfg["hostname"])
             assert exhausted is not None and exhausted[3]&15==2
             assert resolver.calls==2
