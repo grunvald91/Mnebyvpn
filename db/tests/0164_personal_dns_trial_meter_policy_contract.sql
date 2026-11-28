@@ -25,7 +25,7 @@ BEGIN
  OR personal_dns_meter_policy('invalid') IS DISTINCT FROM 'UNKNOWN'
  THEN RAISE EXCEPTION 'wrong meter policy'; END IF;
  UPDATE entitlements SET starts_at=t-interval '24 hours',expires_at=t WHERE id=e;
- IF personal_dns_meter_policy(de) IS DISTINCT FROM 'TRIAL'
+ IF personal_dns_meter_policy(de) IS DISTINCT FROM 'UNKNOWN'
  THEN RAISE EXCEPTION 'expired trial must not fall back to legacy mode'; END IF;
  UPDATE personal_dns_credentials SET revoked_at=clock_timestamp() WHERE entitlement_id=e;
  IF personal_dns_meter_policy(de) IS DISTINCT FROM 'UNKNOWN'
