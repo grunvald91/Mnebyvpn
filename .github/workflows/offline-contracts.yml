@@ -280,7 +280,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: grunvald91/telegram-proxy-infra
-          ref: 9f53501144e0843f6cea01c127894537cad3b1b9
+          ref: b46cbc12702f687e66b643d3b1ff18c0f8c4517b
           path: fi-trial-fixture
           persist-credentials: false
       - name: Verify FI trial-aware policy and generated runtime
