@@ -536,7 +536,7 @@ function renderSharedTrialProxy(data,accesses=[]){
       const dns=active.find(a=>a.sourceOrderId===order.id&&a.product==='smart_dns');
       const name=trialCountry==='FI'?'Финляндия':'Германия';
       slot.append(node('h3','','Пробный доступ «3 в 1» · '+name),
-        node('p','','Выберите одну страну для VPN, Smart DNS и Telegram-прокси. Переключение не продлевает 24 часа и не сбрасывает общий лимит 30 000 DNS-запросов. VPN — одно одновременное подключение.'));
+        node('p','','Выберите одну страну для VPN, Smart DNS и Telegram-прокси. Переключение не продлевает 24 часа и не сбрасывает общий лимит 30 000 DNS-запросов. Пробный пакет включает одну VPN-подписку для личного использования; не передавайте её другим.'));
       for(const country of ['DE','FI']){
         const b=node('button','button '+(country===trialCountry?'button-primary':'button-secondary'),country==='DE'?'🇩🇪 Германия':'🇫🇮 Финляндия');
         b.type='button';b.setAttribute('aria-pressed',String(country===trialCountry));
