@@ -43,7 +43,7 @@ test('trial country selector keeps same entitlements and filters proxy links wit
  const state={lastOrders:[{id:'trial',state:'TRIAL',product:'bundle'}],personalDnsEnabled:true,fiAwgRegistrationAvailable:true};
  const accesses=[{id:'vpn1',product:'vpn',sourceOrderId:'trial',state:'ACTIVE',secondsRemaining:100},
    {id:'dns1',product:'smart_dns',sourceOrderId:'trial',state:'ACTIVE',secondsRemaining:100}];
- const data={wsLinks:[{label:'shared'}],regionalLinks:[{country:'DE',label:'de'},{country:'FI',label:'fi'}]};
+ const data={wsLinks:[{label:'shared',url:'https://example.org/shared'},{label:'duplicate',url:'https://example.org/de'}],regionalLinks:[{country:'DE',label:'de',url:'https://example.org/de'},{country:'FI',label:'fi',url:'https://example.org/fi'}]};
  const location={search:'',href:''};
  const ctx=vm.createContext({state,location,URLSearchParams,accesses,data,dnsCredInFlight:new Map(),
    byId:(id:string)=>id==='cabinet-shared-trial-proxy'?slot:null,
@@ -56,6 +56,7 @@ test('trial country selector keeps same entitlements and filters proxy links wit
  });
  vm.runInContext(source.slice(start,end)+'\nrenderSharedTrialProxy(data,accesses);',ctx);
  assert.deepEqual(Array.from(shown[0]),['de']);
+ assert.deepEqual(Array.from(shown[1]),['shared'],'regional link is not repeated as an unclassified fallback');
  const first=slot.children[0];
  vm.runInContext('renderSharedTrialProxy(data,accesses);',ctx);
  assert.equal(slot.children[0],first,'poll must preserve the current country panel');
