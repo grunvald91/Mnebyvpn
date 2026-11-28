@@ -292,7 +292,11 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
                   'SELECT finish_personal_dns_query($1::uuid,$2) AS verdict',
                   [id,success]);
                 return String(r.rows[0]?.verdict??'DENY_UNKNOWN');
-              },o.mapped,o.direct,controller.signal,auth.meterAll===true);
+              },o.mapped,o.direct,controller.signal,auth.meterAll===true,
+              auth.meterAll?async()=>{
+                const r=await o.db.query('SELECT personal_dns_meter_policy($1) AS policy',[label]);
+                return r.rows.length===1&&r.rows[0].policy==='TRIAL';
+              }:undefined);
           answer=await Promise.race([
             work,
             new Promise<never>((_,reject)=>{
