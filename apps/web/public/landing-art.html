@@ -87,6 +87,10 @@ h1 .l2{margin-left:6px;background:linear-gradient(95deg,#38eeff 5%,#7ebbff 48%,#
 .hero-chip{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-height:36px;padding:6px 11px;border-radius:99px;border:1px solid rgba(120,165,245,.42);background:rgba(7,15,44,.88);font:500 14px/1.15 Inter,system-ui,Roboto,Arial,sans-serif;color:#eef4ff;white-space:nowrap}
 .hero-chip svg{width:16px;height:16px;flex:none;color:#4be8ff}
 .hero-chip strong{font-weight:700;color:#ffffff}
+.hero-chip[data-technology]{cursor:pointer;transition:border-color .18s,background-color .18s;position:relative}
+.hero-chip[data-technology]:hover,.hero-chip[data-technology]:focus-visible{border-color:#5eeeff;background:rgba(20,46,96,.96)}
+.hero-chip[data-technology]::after{content:"";width:5px;height:5px;border-right:1px solid #8aefff;border-bottom:1px solid #8aefff;transform:rotate(-45deg);flex:none;margin-left:1px}
+@media(max-width:480px){.hero-chip[data-technology]::after{display:none}}
 
 /* Unified Storefront Card (solid 92% on mobile & non-blur browsers; 87% + blur(12px) when supported on >=768px) */
 .card{position:relative;margin:10px 12px 8px;padding:14px 12px 0;border-radius:20px;background:rgba(6,12,34,.92);border:1.5px solid rgba(110,165,245,.38);-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:0 16px 40px rgba(0,0,10,.6);z-index:3;flex-shrink:0}
@@ -335,18 +339,18 @@ footer nav a:first-child{border:0}
         <h1 id="hero-title"><span class="l1">Один доступ —</span><span class="l2">3 технологии</span></h1>
         <div class="ul" aria-hidden="true"></div>
         <div class="hero-chips" aria-label="Состав доступа">
-          <span class="hero-chip">
+          <button class="hero-chip" type="button" data-technology="smart_dns" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
             <span><strong>Smart DNS</strong> — гео-сервисы</span>
-          </span>
-          <span class="hero-chip">
+          </button>
+          <button class="hero-chip" type="button" data-technology="vpn" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"/></svg>
             <span><strong>VPN</strong> — локальные ограничения</span>
-          </span>
-          <span class="hero-chip">
+          </button>
+          <button class="hero-chip" type="button" data-technology="telegram" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 4L3 11l6 2 2 6 4-4 4 3 2-14z"/></svg>
             <span><strong>Telegram-прокси</strong> — для Telegram</span>
-          </span>
+          </button>
         </div>
       </div>
     </section>
@@ -796,6 +800,18 @@ document.querySelectorAll('a[href="#"]').forEach(a=>a.addEventListener('click',e
     dialog.querySelector('button[id$="-close"]')?.addEventListener('click',()=>{pinned=false;});
     new MutationObserver(syncPinned).observe(dialog,{attributes:true,attributeFilter:['hidden']});
   };
+  document.querySelectorAll('[data-technology]').forEach(chip=>{
+    chip.addEventListener('click',()=>{
+      closeOthers();
+      const technology=chip.dataset.technology;
+      if(window.parent===window){
+        const routes={smart_dns:'/smart-dns',vpn:'/vpn',telegram:'/telegram-proxy'};
+        if(routes[technology])location.assign(routes[technology]);
+        return;
+      }
+      send('technology',{technology});
+    });
+  });
   wireInfoTrigger(paymentOpen,paymentDialog);
   wireInfoTrigger(dnsOpen,dnsDialog);
   $('#payment-info-close').addEventListener('click',()=>setPopover(paymentDialog,paymentOpen,false,true));
