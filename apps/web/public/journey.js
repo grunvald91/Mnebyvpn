@@ -20,6 +20,33 @@
   let view='plans', lastAccount=null, chosenPlatform='android', installed=false;
   const frontFrame=el('journey-front-frame');
   const frontChannel='mnebyvpn-front-v1';
+  const technologyDialog=el('technology-dialog');
+  const technologyNames=new Map([['smart_dns','Smart DNS'],['vpn','VPN'],['telegram','Telegram-прокси']]);
+  let lastTechnology=null;
+  function openTechnology(technology){
+    if(!technologyNames.has(technology)||!technologyDialog||technologyDialog.open||typeof technologyDialog.showModal!=='function')return;
+    lastTechnology=technology;
+    el('technology-title').textContent=technologyNames.get(technology);
+    technologyDialog.querySelectorAll('[data-technology-panel]').forEach(panel=>{
+      panel.hidden=panel.dataset.technologyPanel!==technology;
+    });
+    technologyDialog.showModal();
+    technologyDialog.querySelector('.technology-dialog-body').scrollTop=0;
+  }
+  technologyDialog?.querySelector('.technology-close')?.addEventListener('click',()=>technologyDialog.close());
+  let technologyBackdropDown=false;
+  technologyDialog?.addEventListener('pointerdown',event=>{technologyBackdropDown=event.target===technologyDialog;});
+  technologyDialog?.addEventListener('click',event=>{
+    if(technologyBackdropDown&&event.target===technologyDialog)technologyDialog.close();
+    technologyBackdropDown=false;
+  });
+  technologyDialog?.addEventListener('close',()=>{
+    if(lastTechnology){
+      try{frontFrame?.contentDocument?.querySelector('[data-technology="'+lastTechnology+'"]')?.focus({preventScroll:true});}catch{}
+    }
+    lastTechnology=null;
+    technologyBackdropDown=false;
+  });
   let frontReady=false;
   let frontNaturalHeight=540;
   // Extend the visual frame to the *host* viewport, not the child's height:
@@ -95,6 +122,7 @@
     if(msg.type==='account'){paymentLanding=false;setView('account',true);return;}
     if(msg.type==='support'){paymentLanding=false;setView('support',true);return;}
     if(view!=='plans')return;
+    if(msg.type==='technology'){openTechnology(msg.technology);return;}
     if(msg.type==='select'){
       const nextProduct=['vpn','smart_dns','bundle'].includes(msg.product)?msg.product:state.product;
       const days=Number(msg.days);
