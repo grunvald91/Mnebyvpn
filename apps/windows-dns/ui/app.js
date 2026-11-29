@@ -12,8 +12,17 @@ let dotLoading = false;
 let proxySmokeLoading = false;
 let dotInputRevision = 0;
 let fullTestLoading = false;
+let requestedRegion = null;
+
+function closeDesignMenu() {
+  const drawer = get('menu-drawer');
+  drawer.hidden = true;
+  get('menu-scrim').hidden = true;
+  get('menu-button').setAttribute('aria-expanded', 'false');
+}
 
 function openTab(tab) {
+  closeDesignMenu();
   for (const candidate of document.querySelectorAll('[data-tab]')) {
     const active = candidate.dataset.tab === tab;
     candidate.classList.toggle('active', active);
@@ -29,6 +38,37 @@ function openTab(tab) {
 
 for (const button of document.querySelectorAll('[data-tab]')) {
   button.addEventListener('click', () => openTab(button.dataset.tab));
+}
+
+get('menu-button').addEventListener('click', () => {
+  const drawer = get('menu-drawer');
+  if (!drawer.hidden) { closeDesignMenu(); return; }
+  drawer.hidden = false;
+  get('menu-scrim').hidden = false;
+  get('menu-button').setAttribute('aria-expanded', 'true');
+  drawer.querySelector('button')?.focus();
+});
+get('menu-scrim').addEventListener('click', () => { closeDesignMenu(); get('menu-button').focus(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !get('menu-drawer').hidden) {
+    closeDesignMenu(); get('menu-button').focus();
+  }
+});
+for (const button of document.querySelectorAll('[data-region]')) {
+  button.addEventListener('click', () => {
+    if (systemDnsOperationPending || systemDnsLoading) return;
+    if (!['disabled', 'not-installed'].includes(systemDnsState)) {
+      get('home-action-hint').textContent = 'Выключите Smart DNS перед сменой страны.';
+      return;
+    }
+    requestedRegion = button.dataset.region;
+    profileEditing = true;
+    openTab('settings');
+    renderProfileState();
+    const label = requestedRegion === 'de' ? 'Германии' : 'Финляндии';
+    get('dot-help').textContent = 'Введите персональный DoT-адрес ' + label + ' из подписки.';
+    get('dot-host').focus();
+  });
 }
 
 async function hideToTray() {
@@ -388,6 +428,7 @@ let idleStatusRefreshPending = false;
 let systemDnsOperationPending = false;
 let systemDnsPendingAction = null;
 let systemDnsState = 'checking';
+let systemDnsHealthy = false;
 let systemDnsConfigured = false;
 let systemDnsLastError = null;
 let profileEditing = false;
@@ -429,6 +470,7 @@ function renderHomeConnection() {
     unknown: 'Служба недоступна'
   };
   const active = systemDnsState === 'active';
+  const confirmed = active && systemDnsHealthy && !systemDnsOperationPending;
   const connecting = systemDnsState === 'starting';
   const recoveryNeeded = ['error', 'unknown'].includes(systemDnsState);
   const busy = systemDnsLoading || systemDnsOperationPending ||
@@ -440,8 +482,12 @@ function renderHomeConnection() {
       : systemDnsPendingAction === 'Upgrade' ? 'Обновление…' : 'Подключение…')
     : recoveryNeeded ? 'Восстановить DNS' : active || connecting ? 'Выключить' : 'Включить';
   button.disabled = busy;
-  button.setAttribute('aria-pressed', String(active));
-  home.classList.toggle('is-active', active);
+  button.setAttribute('aria-pressed', String(confirmed));
+  button.setAttribute('aria-label', button.textContent);
+  button.setAttribute('title', button.textContent);
+  home.classList.toggle('is-active', confirmed);
+  home.classList.toggle('is-pending', busy);
+  home.classList.toggle('unhealthy', active && !systemDnsHealthy);
   home.classList.toggle('is-error', recoveryNeeded);
   renderProfileState();
   hint.textContent = systemDnsOperationPending
@@ -470,6 +516,7 @@ async function refreshSystemDns() {
     if (!current()) return systemDnsState;
     const state = report.dns_state || 'unknown';
     systemDnsState = state;
+    systemDnsHealthy = report.probe?.ipv4?.ok === true && report.probe?.ipv6?.ok === true && !report.last_error;
     systemDnsConfigured = report.configured === true;
     systemDnsLastError = report.last_error || null;
     const labels = {
@@ -502,6 +549,7 @@ async function refreshSystemDns() {
     return systemDnsState;
   } catch (error) {
     if (!current()) return systemDnsState;
+    systemDnsHealthy = false;
     systemDnsLastError = String(error);
     const uninstalled = String(error).includes('SERVICE_NOT_INSTALLED');
     systemDnsState = uninstalled ? 'not-installed' : 'unknown';
@@ -581,6 +629,323 @@ get('apply-new-dot').addEventListener('click', async () => {
   if (systemDnsOperationPending || systemDnsLoading) return;
   if (!['disabled', 'not-installed'].includes(systemDnsState)) {
     get('system-dns-message').textContent = 'Сначала выключите DNS на главной.';
+    return;
+  }
+  if (requestedRegion && !new RegExp('^[a-z0-9]{12}\\.' + requestedRegion + '\\.mnebyvpn\\.site = true;
+  get('dot-host').disabled = true;
+  systemDnsOperationPending = true;
+  systemDnsPendingAction = 'Save';
+  ++systemDnsPollGeneration;
+  renderHomeConnection();
+  try {
+    const message = await invoke('launch_system_dns_action', { action: 'Save', host });
+    await refreshSystemDns();
+    // A protected IPC acknowledgement proves that the service stored the
+    // profile. Its status publication can lag behind by one polling cycle.
+    systemDnsConfigured = true;
+    profileEditing = false;
+    requestedRegion = null;
+    get('dot-help').textContent = 'Адрес DoT без https:// и порта';
+    get('dot-host').value = '';
+    dotInputRevision += 1;
+    setTestStep('dot-status', 'dot-diag-state', 'Не проверено', 'pending');
+    setTestStep('proxy-status', 'proxy-diag-state', 'Не проверено', 'pending');
+    get('system-dns-message').textContent = message;
+  } catch (error) {
+    get('system-dns-message').textContent = 'Не удалось сохранить: ' + String(error);
+  } finally {
+    systemDnsOperationPending = false;
+    systemDnsPendingAction = null;
+    button.disabled = false;
+    get('dot-host').disabled = false;
+    renderHomeConnection();
+  }
+});
+
+get('upgrade-system-service').addEventListener('click', async () => {
+  if (systemDnsOperationPending || systemDnsLoading) return;
+  const button = get('upgrade-system-service');
+  if (systemDnsState !== 'disabled') {
+    get('upgrade-system-message').textContent =
+      'Сначала выключите DNS и подтвердите восстановление настроек.';
+    return;
+  }
+  // Upgrade changes the privileged service executable. Serialize it with
+  // DNS power, Save and Repair to avoid competing writes to the recovery journal.
+  button.disabled = true;
+  systemDnsOperationPending = true;
+  systemDnsPendingAction = 'Upgrade';
+  ++systemDnsPollGeneration;
+  renderHomeConnection();
+  get('upgrade-system-message').textContent = 'Проверяю службу перед обновлением…';
+  try {
+    const message = await invoke('launch_system_dns_action', { action: 'Upgrade', host: null });
+    get('upgrade-system-message').textContent = message;
+    await refreshSystemDns();
+  } catch (error) {
+    get('upgrade-system-message').textContent = 'Обновление не выполнено: ' + String(error);
+  } finally {
+    systemDnsOperationPending = false;
+    systemDnsPendingAction = null;
+    button.disabled = false;
+    renderHomeConnection();
+  }
+});
+
+get('toggle-system-dns').addEventListener('click', () => {
+  const recoveryNeeded = ['active', 'starting', 'error', 'unknown'].includes(systemDnsState);
+  void requestSystemDns(recoveryNeeded ? 'Disable' : 'Enable');
+});
+get('restore-system-dns').addEventListener('click', async () => {
+  if (systemDnsOperationPending) return;
+  systemDnsOperationPending = true;
+  systemDnsPendingAction = 'Disable';
+  ++systemDnsPollGeneration;
+  renderHomeConnection();
+  try {
+    await invoke('launch_system_dns_action', { action: 'Repair', host: null });
+    const state = await refreshSystemDns();
+    get('system-dns-message').textContent = state === 'disabled'
+      ? 'DNS восстановлен'
+      : 'Восстановление выполнено, но состояние основной службы не подтверждено.';
+  } catch (error) {
+    get('system-dns-message').textContent =
+      'Восстановление не подтверждено: ' + String(error);
+  } finally {
+    systemDnsOperationPending = false;
+    systemDnsPendingAction = null;
+    renderHomeConnection();
+  }
+});
+// Read only the local service status while the window is visible. This
+// catches automatic recovery without DNS probes, adapter enumeration or UAC.
+async function refreshIdleSystemDns() {
+  if (document.visibilityState === 'hidden' || systemDnsOperationPending ||
+      systemDnsLoading || idleStatusRefreshPending || typeof invoke !== 'function') return;
+  idleStatusRefreshPending = true;
+  try {
+    await refreshSystemDns();
+  } finally {
+    idleStatusRefreshPending = false;
+  }
+}
+window.addEventListener('focus', refreshIdleSystemDns);
+window.setInterval(refreshIdleSystemDns, 5000);
+
+get('refresh-dns').addEventListener('click', refreshStatus);
+document.querySelector('.adapter-section').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open && !adapters.length && !adaptersLoading) {
+    void refreshAdapters();
+  }
+});
+get('refresh-adapters').addEventListener('click', refreshAdapters);
+get('toggle-all-adapters').addEventListener('click', () => {
+  showAllAdapters = !showAllAdapters;
+  renderAdapters();
+});
+get('preflight-dns').addEventListener('click', preflightDns);
+
+async function smokeProxy() {
+  if (proxySmokeLoading || dotLoading) return;
+  const host = get('dot-host').value.trim();
+  const revision = dotInputRevision;
+  const button = get('check-proxy');
+  const result = get('proxy-status');
+  const diagnostic = get('proxy-diag-state');
+  if (systemDnsConfigured && !profileEditing) {
+    return testSavedProfile('proxy');
+  }
+  if (!host) {
+    result.textContent = 'Укажите имя персонального DoT-сервера.';
+    return;
+  }
+  if (typeof invoke !== 'function') {
+    result.textContent = 'Проверка доступна только в Windows-приложении.';
+    return;
+  }
+  proxySmokeLoading = true;
+  button.disabled = true;
+  result.classList.remove('good', 'bad');
+  result.textContent = 'Запускаю временный UDP-порт и проверяю передачу через TLS…';
+  try {
+    const report = await invoke('smoke_local_dot_proxy', { host });
+    if (dotInputRevision !== revision) {
+      result.textContent = 'Имя сервера изменилось — выполните новую проверку.';
+      diagnostic.textContent = 'Нужна повторная проверка';
+      return;
+    }
+    if (!report.success) throw new Error('Положительный DNS-ответ не подтверждён');
+    result.textContent = 'UDP → DoT работает. A-ответов: ' + report.answer_count
+      + ', тестовый порт: ' + report.local_port
+      + ', время: ' + report.elapsed_ms + ' мс. Прокси остановлен.';
+    diagnostic.textContent = 'Тест UDP → DoT успешен';
+    result.classList.add('good');
+  } catch (error) {
+    if (dotInputRevision !== revision) {
+      result.textContent = 'Имя сервера изменилось — выполните новую проверку.';
+      return;
+    }
+    result.textContent = 'Локальный прокси: ' + String(error);
+    diagnostic.textContent = 'Тест не пройден';
+    result.classList.add('bad');
+  } finally {
+    proxySmokeLoading = false;
+    button.disabled = false;
+  }
+}
+
+
+function showTestHeading(title, hint) {
+  get('connection-title').textContent = title;
+  get('connection-hint').textContent = hint;
+}
+
+function setTestStep(id, diagnosticId, message, status) {
+  const result = get(id);
+  result.textContent = message;
+  result.classList.toggle('good', status === 'good');
+  result.classList.toggle('bad', status === 'bad');
+  get(diagnosticId).textContent = status === 'good' ? 'Успешно' :
+    status === 'bad' ? 'Ошибка' : 'Не проверено';
+}
+
+// Use the saved profile in the LocalSystem service. No credential is
+// copied into the UI and no Windows DNS setting is changed by these tests.
+async function testSavedProfile(which = 'both') {
+  if (fullTestLoading || dotLoading || proxySmokeLoading || typeof invoke !== 'function') return;
+  const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
+  fullTestLoading = true;
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    if (which !== 'proxy') {
+      showTestHeading('Проверяю сохранённый DNS…', '');
+      setTestStep('dot-status', 'dot-diag-state', 'Проверяю TLS и DNS A/AAAA…', 'pending');
+      await invoke('launch_system_dns_action', { action: 'TestSaved', host: null });
+      setTestStep('dot-status', 'dot-diag-state', 'TLS и DNS A/AAAA подтверждены', 'good');
+    }
+    if (which !== 'dot') {
+      if (systemDnsState !== 'active') {
+        setTestStep('proxy-status', 'proxy-diag-state', 'Локальный DNS не проверен: выключен', 'pending');
+      } else {
+        const report = await invoke('inspect_dns');
+        const v4 = report.local.ipv4.ok;
+        const v6 = report.local.ipv6.ok;
+        setTestStep('proxy-status', 'proxy-diag-state',
+          v4 && v6 ? 'Локальный DNS IPv4/IPv6 отвечает' : 'Локальный DNS: есть ошибки',
+          v4 && v6 ? 'good' : 'bad');
+      }
+    }
+    showTestHeading('Проверка завершена', 'DoT проверен через сохранённые IP; локальный DNS проверяется отдельно.');
+  } catch (error) {
+    if (which === 'proxy') {
+      setTestStep('proxy-status', 'proxy-diag-state', String(error), 'bad');
+    } else {
+      setTestStep('dot-status', 'dot-diag-state', String(error), 'bad');
+    }
+    showTestHeading('Не удалось проверить соединение', 'Подробности указаны ниже.');
+  } finally {
+    fullTestLoading = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+async function runAllTests() {
+  if (fullTestLoading || dotLoading || proxySmokeLoading) return;
+  const input = get('dot-host');
+  const host = input.value.trim();
+  if (systemDnsConfigured && !profileEditing) {
+    return testSavedProfile();
+  }
+  if (!host) {
+    input.setAttribute('aria-invalid', 'true');
+    showTestHeading('Нужен адрес DNS', 'Введите персональный DoT-адрес из подписки и повторите проверку.');
+    input.focus();
+    return;
+  }
+  if (typeof invoke !== 'function') {
+    showTestHeading('Запустите EXE на Windows', 'В браузерном просмотре реальные сетевые проверки недоступны.');
+    return;
+  }
+  const revision = dotInputRevision;
+  const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
+  fullTestLoading = true;
+  buttons.forEach(button => { button.disabled = true; });
+  let phase = 'dot';
+  setTestStep('dot-status', 'dot-diag-state', 'Проверяю сертификат TLS и DNS-ответы…', 'pending');
+  setTestStep('proxy-status', 'proxy-diag-state', 'Ожидает защищённого DNS', 'pending');
+  showTestHeading('Проверяю защищённый DNS…', 'Первый этап: TLS и ответы A / AAAA через порт 853.');
+  try {
+    const tls = await invoke('probe_personal_dot', { host });
+    if (revision !== dotInputRevision) return;
+    if (!tls.complete) {
+      const reason = tls.ipv4.ok ? tls.ipv6.error : tls.ipv4.error;
+      setTestStep('dot-status', 'dot-diag-state', 'TLS проверен, но DNS-запрос не прошёл: ' + (reason || 'нет ответа'), 'bad');
+      setTestStep('proxy-status', 'proxy-diag-state', 'Пропущен: сначала нужен DoT', 'pending');
+      showTestHeading('DoT не прошёл проверку', 'Адрес верный? Посмотрите сообщение первого этапа.');
+      return;
+    }
+    setTestStep('dot-status', 'dot-diag-state', 'TLS и DNS A/AAAA подтверждены · ' + tls.elapsed_ms + ' мс', 'good');
+    phase = 'proxy';
+    showTestHeading('Проверяю DNS-прокси…', 'Второй этап: временный UDP → DoT, без изменения настроек Windows.');
+    setTestStep('proxy-status', 'proxy-diag-state', 'Проверяю локальную передачу DNS…', 'pending');
+    const proxy = await invoke('smoke_local_dot_proxy', { host });
+    if (revision !== dotInputRevision) return;
+    if (!proxy.success) {
+      setTestStep('proxy-status', 'proxy-diag-state', 'Положительный ответ DNS не получен', 'bad');
+      showTestHeading('Прокси не прошёл проверку', 'DoT работает, но локальная передача DNS не подтверждена.');
+      return;
+    }
+    setTestStep('proxy-status', 'proxy-diag-state',
+      'UDP → DoT подтверждён · ' + proxy.elapsed_ms + ' мс · прокси закрыт', 'good');
+    showTestHeading('Проверки пройдены', 'DoT и UDP-прокси отвечают. Текущее состояние системного DNS показано на главной.');
+  } catch (error) {
+    if (revision !== dotInputRevision) return;
+    if (phase === 'dot') {
+      setTestStep('dot-status', 'dot-diag-state', 'DoT: ' + String(error), 'bad');
+      setTestStep('proxy-status', 'proxy-diag-state', 'Пропущен: сначала нужен DoT', 'pending');
+      showTestHeading('DoT не прошёл проверку', 'Проверьте DNS-имя и доступность порта TCP 853.');
+    } else {
+      setTestStep('proxy-status', 'proxy-diag-state', 'Прокси: ' + String(error), 'bad');
+      showTestHeading('Прокси не прошёл проверку', 'DoT работает, но локальный UDP-тест не подтвердился.');
+    }
+  } finally {
+    fullTestLoading = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+get('run-all-tests').addEventListener('click', runAllTests);
+get('check-dot').addEventListener('click', checkPersonalDot);
+get('check-proxy').addEventListener('click', smokeProxy);
+get('dot-host').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    get('apply-new-dot').click();
+  }
+});
+get('dot-host').addEventListener('input', () => {
+  dotInputRevision += 1;
+  get('dot-host').removeAttribute('aria-invalid');
+  showTestHeading('Проверка нового DNS-адреса', 'Проверьте новый адрес перед включением на главной.');
+  get('dot-status').textContent = 'Адрес изменён — проверка требуется заново.';
+  renderHomeConnection();
+  get('dot-status').classList.remove('good', 'bad');
+  get('dot-diag-state').textContent = 'Не проверено';
+  get('proxy-status').textContent = 'Адрес изменился — проверка локального прокси сброшена.';
+  get('proxy-status').classList.remove('good', 'bad');
+  get('proxy-diag-state').textContent = 'Не проверено';
+});
+
+// Startup is read-only. No redundant Rust round-trip or adapter enumeration.
+renderHomeConnection();
+if (typeof invoke === 'function') {
+  void refreshIdleSystemDns();
+} else {
+  systemDnsState = 'unknown';
+  renderHomeConnection();
+}
+, 'i').test(host)) {
+    get('system-dns-message').textContent = 'Введите персональный адрес выбранной страны из подписки.';
     return;
   }
   const button = get('apply-new-dot');

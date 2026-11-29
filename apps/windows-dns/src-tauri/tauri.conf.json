@@ -11,13 +11,13 @@
     "windows": [
       {
         "label": "main",
-        "title": "мнебыDNS — Windows",
+        "title": "MNEBY Smart DNS",
         "width": 460,
-        "height": 510,
+        "height": 460,
         "minWidth": 360,
         "minHeight": 420,
         "resizable": true,
-        "backgroundColor": "#09131a"
+        "backgroundColor": "#070a18"
       }
     ],
     "security": {

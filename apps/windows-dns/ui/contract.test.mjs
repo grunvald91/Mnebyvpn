@@ -17,7 +17,7 @@ const home = html.split('<section id="home" class="view home-view">')[1]?.split(
 const settings = html.split('<section id="settings" class="view hidden">')[1];
 assert.ok(home, 'Missing home dashboard');
 assert.ok(settings, 'Missing Settings');
-assert.equal((home.match(/<button\b/g) || []).length, 1, 'Home must have exactly one control button');
+assert.equal((home.match(/<button\b/g) || []).length, 3, 'Home must have one power button and two country setup shortcuts');
 assert.ok(home.includes('id="toggle-system-dns"'), 'Missing one-button DNS control');
 assert.ok(!home.includes('Тестовый режим'), 'Home must not pretend to be a test screen');
 assert.ok(!home.includes('run-all-tests'), 'Connection tests belong in Settings');
@@ -70,3 +70,10 @@ assert.ok(js.includes("const recoveryNeeded = ['active', 'starting', 'error', 'u
 assert.ok(js.includes("recoveryNeeded ? 'Disable' : 'Enable'"), 'Recovery button must send Disable');
 assert.ok(js.includes("'Восстановить DNS'"), 'One-button recovery label missing');
 console.log('UI contract OK: ' + ids.length + ' DOM IDs; single control on main page');
+
+assert.ok(html.includes('id="menu-drawer"') && html.includes('id="menu-button"'), 'Settings must be behind a left menu');
+assert.ok(css.includes('left:50%;top:50%'), 'Power button must be centered');
+assert.ok(js.includes("active && systemDnsHealthy && !systemDnsOperationPending"), 'No glow before confirmed service health');
+const animation = readFileSync(new URL('design.js', base), 'utf8');
+assert.ok(animation.includes("document.visibilityState==='visible'") && animation.includes('cancelAnimationFrame'), 'Stop animation while hidden');
+assert.ok(readFileSync(new URL('world.jpg', base)).length > 10000, 'Approved artwork missing');

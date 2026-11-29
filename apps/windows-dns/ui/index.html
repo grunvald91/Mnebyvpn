@@ -4,32 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>мнебыDNS</title>
+  <title>MNEBY Smart DNS</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="app.js"></script>
+  <script defer src="design.js"></script>
 </head>
 <body>
 <main class="app">
   <header class="brandbar">
-    <div class="brand"><span class="mark" aria-hidden="true">◈</span>мнебы<span>DNS</span></div>
-    <div class="header-actions">
-      <span class="version" aria-label="Версия приложения">0.17</span>
-      <button class="icon-button" id="tray-button" type="button" title="Свернуть в трей" aria-label="Свернуть в трей">−</button>
-    </div>
+    <button id="menu-button" class="icon-button hamburger" type="button" aria-label="Настройки" aria-expanded="false" aria-controls="menu-drawer">☰</button>
+    <div class="brand"><svg aria-hidden="true" viewBox="0 0 22 18"><path d="M1 17 6 2l5 9 5-9 5 15" fill="none" stroke="#3aa0ff" stroke-width="3" stroke-linejoin="round"/></svg><b>MNEBY</b> Smart DNS</div>
   </header>
-  <nav class="tabs" aria-label="Разделы">
-    <button class="tab active" data-tab="home" type="button" aria-current="page">Главная</button>
-    <button class="tab" data-tab="diagnostics" type="button">Проверка</button>
-    <button class="tab" data-tab="settings" type="button">Настройки</button>
-  </nav>
+  <div id="menu-scrim" class="menu-scrim" hidden></div>
+  <aside id="menu-drawer" class="menu-drawer" hidden aria-label="Настройки">
+    <nav class="tabs" aria-label="Разделы">
+      <button class="tab active" data-tab="home" type="button" aria-current="page">Главная</button>
+      <button class="tab" data-tab="settings" type="button">Настройки DNS</button>
+      <button class="tab" data-tab="diagnostics" type="button">Проверка и диагностика</button>
+    </nav>
+    <button class="secondary" id="tray-button" type="button">Свернуть в трей</button>
+    <p class="version">Версия 0.17</p>
+  </aside>
 
   <section id="home" class="view home-view">
     <section class="hero home-dashboard" aria-labelledby="home-title">
-      <div class="home-orbit" aria-hidden="true"><span class="home-orbit-inner">◈</span></div>
-      <h1 id="home-title">Smart DNS</h1>
-      <p id="home-summary" class="home-summary" role="status" aria-live="polite">Проверяю…</p>
+      <canvas id="network-animation" aria-hidden="true"></canvas>
+      <h1 id="home-title" class="sr-only">Smart DNS</h1>
+      <p id="home-summary" class="sr-only" role="status" aria-live="polite">Проверяю…</p>
       <button id="toggle-system-dns" class="primary power-toggle" type="button" aria-pressed="false" disabled>Проверка…</button>
       <p id="home-action-hint" class="home-action-hint" aria-live="polite"></p>
+      <div class="region-row" aria-label="Настройка страны">
+        <button class="region-button" data-region="de" type="button" aria-label="Настроить DNS Германии"><span class="flag de" aria-hidden="true"></span>Германия</button>
+        <button class="region-button" data-region="fi" type="button" aria-label="Настроить DNS Финляндии"><span class="flag fi" aria-hidden="true"></span>Финляндия</button>
+      </div>
     </section>
   </section>
 
