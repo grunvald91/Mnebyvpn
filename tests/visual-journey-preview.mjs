@@ -1368,6 +1368,50 @@ for(const [width,height] of [[320,700],[390,700],[390,1000],[1280,800]]){
     await page.close();
   }
 }
+// Technology buttons are inside the storefront iframe; their modal must fit
+// the real host viewport, even when the iframe has a different height.
+for(const [width,height] of [[320,568],[390,844],[844,390],[1440,900]]){
+  const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce'});
+  await page.goto(base,{waitUntil:'domcontentloaded'});
+  const frame=page.frameLocator('#journey-front-frame');
+  const modal=page.locator('#technology-dialog');
+  for(const [technology,title,method] of [
+    ['smart_dns','Smart DNS','close'],['vpn','VPN','backdrop'],['telegram','Telegram-прокси','escape']
+  ]){
+    const chip=frame.locator('[data-technology="'+technology+'"]');
+    await chip.click();
+    await modal.waitFor({state:'visible'});
+    const details=await modal.evaluate(dialog=>{
+      const rect=dialog.getBoundingClientRect();
+      const body=dialog.querySelector('.technology-dialog-body');
+      const close=dialog.querySelector('.technology-close').getBoundingClientRect();
+      return {open:dialog.open,title:dialog.querySelector('#technology-title').textContent,
+        panels:[...dialog.querySelectorAll('[data-technology-panel]:not([hidden])')].map(p=>p.dataset.technologyPanel),
+        fits:rect.left>=0&&rect.top>=0&&rect.right<=innerWidth+1&&rect.bottom<=innerHeight+1,
+        closeFits:close.top>=0&&close.bottom<=innerHeight&&close.width>=44,
+        bodyFits:body.scrollWidth<=body.clientWidth+1,
+        shared:dialog.querySelector('.technology-together').textContent.includes('Финляндия'),
+        scrollTop:body.scrollTop};
+    });
+    if(!details.open||details.title!==title||details.panels.join()!==technology||
+       !details.fits||!details.closeFits||!details.bodyFits||!details.shared||details.scrollTop!==0){
+      failed=true;console.error('TECHNOLOGY_MODAL_FAILED='+JSON.stringify({width,height,technology,details}));
+    }
+    if(width===390&&height===844){
+      await page.screenshot({path:process.env.RUNNER_TEMP+'/mnebyvpn-audit-19-'+technology+'-390x844.jpg',type:'jpeg',quality:82});
+    }
+    if(method==='close')await modal.locator('.technology-close').click();
+    else if(method==='backdrop')await page.mouse.click(2,2);
+    else await page.keyboard.press('Escape');
+    await modal.waitFor({state:'hidden'});
+    await page.waitForFunction(key=>{
+      const doc=document.querySelector('#journey-front-frame')?.contentDocument;
+      return doc?.activeElement?.dataset?.technology===key;
+    },technology,{timeout:5000});
+  }
+  console.log('TECHNOLOGY_MODAL_CHECKED='+width+'x'+height);
+  await page.close();
+}
 // Parent "About" dialog is a separate interactive screen.
 {
   const page=await browser.newPage({viewport:{width:390,height:844}});
@@ -1390,7 +1434,7 @@ const auditLabels={
   '11':'Подключение / автоимпорт','12':'Поддержка','13':'Проверка оплаты',
   '14':'Кабинет без авторизации','15':'О проекте',
   '16':'Поддержка · высокий экран','17':'Проверка оплаты · высокий экран',
-  '18':'Кабинет · высокий экран'
+  '18':'Кабинет · высокий экран','19':'Описание технологии'
 };
 const figures=auditFiles.map(name=>{
   const code=name.match(/^mnebyvpn-audit-(\d+)/)?.[1]||'';
