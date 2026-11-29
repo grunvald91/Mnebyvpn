@@ -110,6 +110,7 @@
       }
       return;
     }
+    if(msg.type==='technology'){if(view==='plans')openTechnology(msg.technology);return;}
     if(!frontReady)return;
     if(msg.type==='refresh'){void loadCatalog();return;}
     if(msg.type==='plans'){paymentLanding=false;setView('plans',true);return;}
@@ -122,7 +123,6 @@
     if(msg.type==='account'){paymentLanding=false;setView('account',true);return;}
     if(msg.type==='support'){paymentLanding=false;setView('support',true);return;}
     if(view!=='plans')return;
-    if(msg.type==='technology'){openTechnology(msg.technology);return;}
     if(msg.type==='select'){
       const nextProduct=['vpn','smart_dns','bundle'].includes(msg.product)?msg.product:state.product;
       const days=Number(msg.days);
