@@ -20,13 +20,21 @@ class Element {
     this.listeners = {};
     this.attributes = {};
     this.style = {};
-    this.classList = { add() {}, remove() {}, toggle() {} };
+    const classes = new Set();
+    this.classList = { add: (...names) => names.forEach(name => classes.add(name)),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+      contains: name => classes.has(name),
+      toggle(name, force = !classes.has(name)) {
+        if (force) classes.add(name); else classes.delete(name);
+        return force;
+      } };
   }
   addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
   async click() { await Promise.all((this.listeners.click || []).map(fn => fn())); }
   setAttribute(name, value) { this.attributes[name] = value; }
   removeAttribute(name) { delete this.attributes[name]; }
   focus() { this.focused = true; }
+  querySelector() { return tabs[0]; }
   replaceChildren() {}
   append() {}
 }
@@ -37,10 +45,17 @@ const tabs = ['home', 'diagnostics', 'settings'].map(tab => {
   button.dataset.tab = tab;
   return button;
 });
+const regionButtons = ['de', 'fi'].map(region => {
+  const button = new Element(); button.dataset.region = region; return button;
+});
+elements['menu-drawer'].hidden = true;
+elements['menu-scrim'].hidden = true;
+const documentListeners = {};
 const homeCard = new Element();
 const adapterSection = new Element();
 const document = {
   visibilityState: 'visible',
+  addEventListener(name, fn) { documentListeners[name] = fn; },
   getElementById: id => elements[id] ?? null,
   querySelector: selector => ({
     '.home-dashboard': homeCard,
@@ -48,11 +63,12 @@ const document = {
   })[selector] ?? null,
   querySelectorAll: selector => ({
     '[data-tab]': tabs,
+    '[data-region]': regionButtons,
     '.view': [elements.home, elements.diagnostics, elements.settings]
   })[selector] || []
 };
 const actions = [];
-const status = { dns_state: 'disabled', configured: false, recovery_state: 'clear', last_error: null };
+const status = { dns_state: 'disabled', configured: false, recovery_state: 'clear', last_error: null, probe: { ipv4: { ok: true }, ipv6: { ok: true } } };
 let statusUnavailable = false;
 let finishUpgrade = null;
 let statusReads = 0;
@@ -111,6 +127,16 @@ async function flush() {
 await flush();
 assert.equal(elements['home-summary'].textContent, 'Выключен');
 
+// The menu is closed initially, opens, and closes with Escape.
+await elements['menu-button'].click();
+assert.equal(elements['menu-drawer'].hidden, false);
+assert.equal(elements['menu-button'].attributes['aria-expanded'], 'true');
+documentListeners.keydown({ key: 'Escape' });
+assert.equal(elements['menu-drawer'].hidden, true);
+assert.equal(elements['menu-button'].attributes['aria-expanded'], 'false');
+assert.equal(elements['menu-button'].focused, true);
+assert.equal(homeCard.classList.contains('is-active'), false);
+
 // First click opens the only input, without silently enabling DNS.
 await elements['toggle-system-dns'].click();
 await flush();
@@ -133,6 +159,13 @@ await flush();
 assert.equal(actions[1].action, 'Enable');
 assert.equal(actions[1].host, null);
 assert.equal(status.dns_state, 'active');
+assert.equal(homeCard.classList.contains('is-active'), true, 'Glow requires confirmed healthy DNS');
+status.probe.ipv4.ok = false;
+await idleTick();
+assert.equal(homeCard.classList.contains('is-active'), false, 'Failed probe must turn glow off');
+status.probe.ipv4.ok = true;
+await idleTick();
+assert.equal(homeCard.classList.contains('is-active'), true);
 status.recovery_state = 'pending';
 await idleTick();
 assert.equal(elements['system-dns-message'].textContent, '', 'Active backups are normal');
@@ -181,6 +214,19 @@ await flush();
 assert.ok(actions.some(action => action.action === 'Disable'));
 assert.equal(status.dns_state, 'disabled');
 assert.equal(status.configured, true);
+assert.equal(homeCard.classList.contains('is-active'), false);
+await regionButtons[1].click();
+assert.ok(elements['dot-help'].textContent.includes('Финляндии'));
+const beforeWrongRegion = actions.length;
+elements['dot-host'].value = 'abcdefghijkl.de.mnebyvpn.site';
+await elements['apply-new-dot'].click();
+assert.equal(actions.length, beforeWrongRegion, 'Wrong region must not reach service');
+elements['dot-host'].value = 'abcdefghijkl.fi.mnebyvpn.site';
+await elements['apply-new-dot'].click();
+await flush();
+assert.equal(actions.at(-1).action, 'Save');
+assert.equal(actions.at(-1).host, 'abcdefghijkl.fi.mnebyvpn.site');
+assert.equal(status.dns_state, 'disabled');
 
 // A long-running service upgrade must lock the main power action.
 const beforeUpgrade = actions.length;

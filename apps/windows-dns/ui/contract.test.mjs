@@ -1,6 +1,7 @@
 // Dependency-free check of frontend IDs, commands and main test.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { Script } from 'node:vm';
 const base = new URL('./', import.meta.url);
 const html = readFileSync(new URL('index.html', base), 'utf8');
 const js = readFileSync(new URL('app.js', base), 'utf8');
@@ -77,3 +78,5 @@ assert.ok(js.includes("active && systemDnsHealthy && !systemDnsOperationPending"
 const animation = readFileSync(new URL('design.js', base), 'utf8');
 assert.ok(animation.includes("document.visibilityState==='visible'") && animation.includes('cancelAnimationFrame'), 'Stop animation while hidden');
 assert.ok(readFileSync(new URL('world.jpg', base)).length > 10000, 'Approved artwork missing');
+
+new Script(animation, { filename: 'design.js' });

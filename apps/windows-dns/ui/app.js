@@ -475,7 +475,7 @@ function renderHomeConnection() {
   const recoveryNeeded = ['error', 'unknown'].includes(systemDnsState);
   const busy = systemDnsLoading || systemDnsOperationPending ||
     ['restoring', 'checking'].includes(systemDnsState);
-  summary.textContent = labels[systemDnsState] || labels.unknown;
+  summary.textContent = active && !systemDnsHealthy ? 'DNS не отвечает' : labels[systemDnsState] || labels.unknown;
   button.textContent = systemDnsOperationPending
     ? (systemDnsPendingAction === 'Disable' ? 'Отключение…'
       : systemDnsPendingAction === 'Save' ? 'Сохранение…'
@@ -492,6 +492,7 @@ function renderHomeConnection() {
   renderProfileState();
   hint.textContent = systemDnsOperationPending
     ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : '')
+    : active && !systemDnsHealthy ? 'DNS не отвечает. Откройте «Проверка».'
     : recoveryNeeded || (systemDnsState === 'disabled' && systemDnsLastError)
       ? (systemDnsLastError ? String(systemDnsLastError).slice(0, 160) : 'Откройте «Проверка»')
       : (systemDnsState === 'not-installed' || systemDnsState === 'disabled') &&
