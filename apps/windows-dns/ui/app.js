@@ -14,6 +14,14 @@ let dotInputRevision = 0;
 let fullTestLoading = false;
 let requestedRegion = null;
 let homeFailure = '';
+let returnHomeAfterSave = false;
+
+// DE uses the legacy dns zone; FI has a separate issued credential.
+// Never derive a FI credential from a German token.
+function personalRegion(host) {
+  const match = /^([a-z0-9]{12})\.(dns|fi)\.mnebyvpn\.site$/i.exec(host);
+  return match ? (match[2].toLowerCase() === 'dns' ? 'de' : 'fi') : null;
+}
 
 function closeDesignMenu() {
   const drawer = get('menu-drawer');
@@ -34,7 +42,7 @@ function openTab(tab) {
     panel.classList.toggle('hidden', panel.id !== tab);
   }
   if (tab === 'diagnostics') void refreshStatus();
-  if (tab === 'settings') void refreshSystemDns();
+  if (tab === 'settings' && !systemDnsOperationPending) void refreshSystemDns();
 }
 
 for (const button of document.querySelectorAll('[data-tab]')) {
@@ -64,11 +72,12 @@ for (const button of document.querySelectorAll('[data-region]')) {
       return;
     }
     requestedRegion = button.dataset.region;
+    returnHomeAfterSave = true;
     profileEditing = true;
     openTab('settings');
     renderProfileState();
     const label = requestedRegion === 'de' ? 'Германии' : 'Финляндии';
-    get('dot-help').textContent = 'Введите персональный DoT-адрес ' + label + ' из подписки.';
+    get('dot-help').textContent = 'Вставьте персональный DNS ' + label + ' из подписки. Сохраните, затем нажмите центральную кнопку.';
     get('dot-host').focus();
   });
 }
@@ -594,7 +603,8 @@ async function requestSystemDns(action) {
   // Once configured, the normal power button reuses the protected profile.
   // A new hostname is installed only through the explicit Settings action.
   const host = null;
-  if (action === 'Enable' && !systemDnsConfigured) {
+  if (action === 'Enable' && (!systemDnsConfigured || profileEditing)) {
+    returnHomeAfterSave = true;
     openTab('settings');
     get('dot-host').focus();
     get('system-dns-message').textContent = 'Введите адрес DNS и нажмите «Сохранить». ';
@@ -626,7 +636,7 @@ async function requestSystemDns(action) {
 }
 
 get('apply-new-dot').addEventListener('click', async () => {
-  const host = get('dot-host').value.trim();
+  const host = get('dot-host').value.trim().toLowerCase().replace(/\.$/, '');
   if (!host) {
     get('system-dns-message').textContent = 'Введите адрес DNS.';
     get('dot-host').focus();
@@ -637,9 +647,10 @@ get('apply-new-dot').addEventListener('click', async () => {
     get('system-dns-message').textContent = 'Сначала выключите DNS на главной.';
     return;
   }
-  if (requestedRegion && (!/^[a-z0-9]{12}\.(de|fi)\.mnebyvpn\.site$/i.test(host) ||
-      !host.toLowerCase().endsWith('.' + requestedRegion + '.mnebyvpn.site'))) {
-    get('system-dns-message').textContent = 'Введите персональный адрес выбранной страны из подписки.';
+  if (requestedRegion && personalRegion(host) !== requestedRegion) {
+    get('system-dns-message').textContent = requestedRegion === 'de'
+      ? 'Для Германии нужен выданный адрес вида ключ.dns.mnebyvpn.site.'
+      : 'Для Финляндии нужен отдельно выданный адрес вида ключ.fi.mnebyvpn.site.';
     return;
   }
   const button = get('apply-new-dot');
@@ -656,8 +667,9 @@ get('apply-new-dot').addEventListener('click', async () => {
     // profile. Its status publication can lag behind by one polling cycle.
     systemDnsConfigured = true;
     profileEditing = false;
-    const savedRegion = requestedRegion;
+    const goHome = returnHomeAfterSave || requestedRegion !== null;
     requestedRegion = null;
+    returnHomeAfterSave = false;
     homeFailure = '';
     get('dot-help').textContent = 'Адрес DoT без https:// и порта';
     get('dot-host').value = '';
@@ -665,7 +677,10 @@ get('apply-new-dot').addEventListener('click', async () => {
     setTestStep('dot-status', 'dot-diag-state', 'Не проверено', 'pending');
     setTestStep('proxy-status', 'proxy-diag-state', 'Не проверено', 'pending');
     get('system-dns-message').textContent = message;
-    if (savedRegion) openTab('home');
+    if (goHome) {
+      openTab('home');
+      get('toggle-system-dns').focus();
+    }
   } catch (error) {
     get('system-dns-message').textContent = 'Не удалось сохранить: ' + String(error);
   } finally {
@@ -850,7 +865,7 @@ async function testSavedProfile(which = 'both') {
           v4 && v6 ? 'good' : 'bad');
       }
     }
-    showTestHeading('Проверка завершена', 'DoT проверен через сохранённые IP; локальный DNS проверяется отдельно.');
+    showTestHeading(systemDnsState === 'active' ? 'Проверка завершена' : 'Адрес проверен — Smart DNS выключен', 'DoT проверен через сохранённые IP. Для включения вернитесь на главную и нажмите центральную кнопку.');
   } catch (error) {
     if (which === 'proxy') {
       setTestStep('proxy-status', 'proxy-diag-state', String(error), 'bad');
@@ -870,6 +885,11 @@ async function runAllTests() {
   const host = input.value.trim();
   if (systemDnsConfigured && !profileEditing) {
     return testSavedProfile();
+  }
+  if (requestedRegion && personalRegion(host.toLowerCase().replace(/\.$/, '')) !== requestedRegion) {
+    showTestHeading('Адрес другой страны', 'Вставьте персональный DNS именно выбранной страны.');
+    input.focus();
+    return;
   }
   if (!host) {
     input.setAttribute('aria-invalid', 'true');
@@ -912,7 +932,7 @@ async function runAllTests() {
     }
     setTestStep('proxy-status', 'proxy-diag-state',
       'UDP → DoT подтверждён · ' + proxy.elapsed_ms + ' мс · прокси закрыт', 'good');
-    showTestHeading('Проверки пройдены', 'DoT и UDP-прокси отвечают. Текущее состояние системного DNS показано на главной.');
+    showTestHeading('Адрес проверен — Smart DNS ещё не включён', 'DoT и UDP-прокси отвечают. Текущее состояние системного DNS показано на главной.');
   } catch (error) {
     if (revision !== dotInputRevision) return;
     if (phase === 'dot') {

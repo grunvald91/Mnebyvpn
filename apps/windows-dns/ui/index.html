@@ -33,7 +33,7 @@
       <p id="home-summary" class="sr-only" role="status" aria-live="polite">Проверяю…</p>
       <button id="toggle-system-dns" class="primary power-toggle" type="button" aria-pressed="false" disabled>Проверка…</button>
       <p id="home-action-hint" class="home-action-hint" aria-live="polite"></p>
-      <div class="region-row" aria-label="Настройка страны">
+      <div class="region-row" aria-label="Настройка персонального DNS по стране">
         <button class="region-button" data-region="de" type="button" aria-label="Настроить DNS Германии"><span class="flag de" aria-hidden="true"></span>Германия</button>
         <button class="region-button" data-region="fi" type="button" aria-label="Настроить DNS Финляндии"><span class="flag fi" aria-hidden="true"></span>Финляндия</button>
       </div>
@@ -86,7 +86,7 @@
         <input class="dot-input" id="dot-host" type="text" inputmode="url" autocomplete="off"
           autocapitalize="none" spellcheck="false" maxlength="253" placeholder="ключ.dns.mnebyvpn.site"
           aria-describedby="dot-help">
-        <p id="dot-help" class="muted dot-help">Адрес DoT без https:// и порта</p>
+        <p id="dot-help" class="muted dot-help">Вставьте персональный DNS из подписки, без https:// и порта.</p>
         <button class="primary" id="apply-new-dot" type="button">Сохранить</button>
       </div>
       <div class="settings-state">

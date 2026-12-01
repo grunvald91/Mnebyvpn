@@ -48,7 +48,7 @@ assert.ok(html.includes('>Сохранить</button>'), 'Settings Save affordan
 assert.ok(html.includes('id="profile-saved"') && html.includes('id="edit-profile"'),
   'Configured profile must have a concise edit affordance');
 assert.ok(js.includes("action: 'Save', host"), 'Save must use a non-activating IPC command');
-assert.ok(js.includes("if (action === 'Enable' && !systemDnsConfigured)"),
+assert.ok(js.includes("if (action === 'Enable' && (!systemDnsConfigured || profileEditing))"),
   'Home must require a saved profile before enabling');
 assert.ok(!js.includes('Сохранить и включить'), 'Obsolete first-run instruction');
 assert.ok(js.includes("const state = await refreshSystemDns();"),
@@ -85,3 +85,5 @@ assert.ok(!css.includes('world.jpg'), 'Never use the old screenshot as artwork')
 assert.ok(css.includes(".power-toggle::before{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)"), 'Power glyph must also be centered');
 
 new Script(animation, { filename: 'design.js' });
+
+assert.ok(js.includes('function personalRegion(host)'), 'Region mapping must be explicit and use the issuer contract');
