@@ -67,6 +67,15 @@ fn publish(
         (Ok(true), _) | (_, Ok(true)) => "pending",
         _ => "unreadable",
     };
+    let saved_profile = journal.read_controller_config().ok().flatten();
+    let profile_region = saved_profile.as_ref().and_then(|config| {
+        let (_, zone) = config.dot_host.split_once('.')?;
+        match zone {
+            "dns.mnebyvpn.site" => Some("de".to_owned()),
+            "fi.mnebyvpn.site" => Some("fi".to_owned()),
+            _ => None,
+        }
+    });
     let report = ServiceReport {
         schema_version: 1,
         updated_at_ms: now_ms(),
@@ -74,10 +83,8 @@ fn publish(
         recovery_state: Some(recovery_state.to_owned()),
         dns_state: Some(state.to_owned()),
         adapter_count: Some(adapter_count),
-        configured: journal
-            .read_controller_config()
-            .map(|config| config.is_some())
-            .unwrap_or(false),
+        configured: saved_profile.is_some(),
+        profile_region,
         last_error: last_error.map(|value| value.chars().take(1024).collect()),
     };
     let payload = serde_json::to_vec(&report)?;

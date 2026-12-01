@@ -504,9 +504,13 @@ fn serve_control_client(
     // The existing client already closes after reading the byte. No protocol
     // change, unbounded flush or additional privilege is needed.
     let mut receipt = 0u8;
-    let _ = bounded_io(pipe, "Control response receipt", |overlapped, count| unsafe {
-        ReadFile(pipe, (&mut receipt as *mut u8).cast(), 1, count, overlapped)
-    });
+    let _ = bounded_io(
+        pipe,
+        "Control response receipt",
+        |overlapped, count| unsafe {
+            ReadFile(pipe, (&mut receipt as *mut u8).cast(), 1, count, overlapped)
+        },
+    );
     Ok(())
 }
 

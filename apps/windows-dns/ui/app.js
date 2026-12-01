@@ -13,6 +13,7 @@ let proxySmokeLoading = false;
 let dotInputRevision = 0;
 let fullTestLoading = false;
 let requestedRegion = null;
+let savedProfileRegion = null;
 let homeFailure = '';
 let profileNotice = '';
 let returnHomeAfterSave = false;
@@ -24,9 +25,14 @@ function personalRegion(host) {
   return match ? (match[2].toLowerCase() === 'dns' ? 'de' : 'fi') : null;
 }
 
+function setMenuBackgroundInert(inert) {
+  for (const panel of document.querySelectorAll('.view')) panel.inert = inert;
+}
+
 function closeDesignMenu() {
   const drawer = get('menu-drawer');
   drawer.hidden = true;
+  setMenuBackgroundInert(false);
   get('menu-scrim').hidden = true;
   get('menu-button').setAttribute('aria-expanded', 'false');
 }
@@ -47,13 +53,18 @@ function openTab(tab) {
 }
 
 for (const button of document.querySelectorAll('[data-tab]')) {
-  button.addEventListener('click', () => openTab(button.dataset.tab));
+  button.addEventListener('click', () => {
+    openTab(button.dataset.tab);
+    if (button.dataset.tab === 'home') get('toggle-system-dns').focus();
+    else get(button.dataset.tab + '-back').focus();
+  });
 }
 
 get('menu-button').addEventListener('click', () => {
   const drawer = get('menu-drawer');
-  if (!drawer.hidden) { closeDesignMenu(); return; }
+  if (!drawer.hidden) { closeDesignMenu(); get('menu-button').focus(); return; }
   drawer.hidden = false;
+  setMenuBackgroundInert(true);
   get('menu-scrim').hidden = false;
   get('menu-button').setAttribute('aria-expanded', 'true');
   drawer.querySelector('button')?.focus();
@@ -67,9 +78,14 @@ document.addEventListener('keydown', event => {
 for (const button of document.querySelectorAll('[data-region]')) {
   button.addEventListener('click', () => {
     if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
+    if (systemDnsConfigured && savedProfileRegion === button.dataset.region && !profileEditing) {
+      get('toggle-system-dns').focus();
+      return;
+    }
     homeFailure = '';
     if (!['disabled', 'not-installed'].includes(systemDnsState)) {
-      get('home-action-hint').textContent = 'Выключите Smart DNS перед сменой страны.';
+      homeFailure = 'Выключите Smart DNS перед сменой страны.';
+      get('home-action-hint').textContent = homeFailure;
       return;
     }
     profileNotice = '';
@@ -83,6 +99,24 @@ for (const button of document.querySelectorAll('[data-region]')) {
     get('dot-host').focus();
   });
 }
+
+function returnHome() {
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
+  requestedRegion = null;
+  returnHomeAfterSave = false;
+  profileEditing = false;
+  profileNotice = '';
+  get('dot-host').value = '';
+  dotInputRevision += 1;
+  get('dot-host').removeAttribute('aria-invalid');
+  get('dot-help').textContent = 'Вставьте персональный DNS из подписки.';
+  get('system-dns-message').textContent = '';
+  openTab('home');
+  renderHomeConnection();
+  get('toggle-system-dns').focus();
+}
+get('settings-back').addEventListener('click', returnHome);
+get('diagnostics-back').addEventListener('click', returnHome);
 
 async function hideToTray() {
   if (typeof invoke !== 'function') {
@@ -513,6 +547,14 @@ function renderHomeConnection() {
   home.classList.toggle('unhealthy', active && !systemDnsHealthy);
   home.classList.toggle('is-error', recoveryNeeded);
   renderProfileState();
+  for (const region of document.querySelectorAll('[data-region]')) {
+    const selected = systemDnsConfigured && savedProfileRegion === region.dataset.region;
+    region.setAttribute('aria-pressed', String(selected));
+    region.classList.toggle('selected', selected);
+    region.disabled = busy;
+  }
+  get('settings-back').disabled = systemDnsOperationPending || connectionTestBusy();
+  get('diagnostics-back').disabled = systemDnsOperationPending || connectionTestBusy();
   hint.textContent = systemDnsOperationPending
     ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : button.textContent)
     : homeFailure || (systemDnsState === 'checking' ? 'Проверяю службу DNS…'
@@ -542,6 +584,8 @@ async function refreshSystemDns() {
     systemDnsState = state;
     systemDnsHealthy = report.probe?.ipv4?.ok === true && report.probe?.ipv6?.ok === true && !report.last_error;
     systemDnsConfigured = report.configured === true;
+    savedProfileRegion = systemDnsConfigured && ['de', 'fi'].includes(report.profile_region)
+      ? report.profile_region : null;
     systemDnsLastError = report.last_error || null;
     const labels = {
       disabled: 'Выключен',
@@ -551,7 +595,8 @@ async function refreshSystemDns() {
       error: 'Ошибка',
       unknown: 'Неизвестно'
     };
-    get('system-dns-state').textContent = labels[state] || state;
+    get('system-dns-state').textContent = state === 'active' && !systemDnsHealthy
+      ? 'DNS не отвечает' : labels[state] || state;
     get('system-dns-state').classList.toggle('good', state === 'active' && systemDnsHealthy);
     get('system-dns-state').classList.toggle('bad', state === 'error' || (state === 'active' && !systemDnsHealthy));
     // Only actionable errors occupy space; technical measurements live
@@ -577,7 +622,7 @@ async function refreshSystemDns() {
     systemDnsLastError = String(error);
     const uninstalled = String(error).includes('SERVICE_NOT_INSTALLED');
     systemDnsState = uninstalled ? 'not-installed' : 'unknown';
-    if (uninstalled) systemDnsConfigured = false;
+    if (uninstalled) { systemDnsConfigured = false; savedProfileRegion = null; }
     get('system-dns-state').textContent = uninstalled ? 'Не установлена' : 'Служба недоступна';
     get('system-dns-message').textContent = profileNotice || (uninstalled
       ? ''
@@ -663,6 +708,7 @@ async function requestSystemDns(action) {
 get('apply-new-dot').addEventListener('click', async () => {
   const host = get('dot-host').value.trim().toLowerCase().replace(/\.$/, '');
   if (!host) {
+    get('dot-host').setAttribute('aria-invalid', 'true');
     profileNotice = 'Введите адрес DNS.';
     get('system-dns-message').textContent = profileNotice;
     get('dot-host').focus();
@@ -674,6 +720,8 @@ get('apply-new-dot').addEventListener('click', async () => {
     return;
   }
   if (requestedRegion && personalRegion(host) !== requestedRegion) {
+    get('dot-host').setAttribute('aria-invalid', 'true');
+    get('dot-host').focus();
     profileNotice = requestedRegion === 'de'
       ? 'Для Германии нужен выданный адрес вида ключ.dns.mnebyvpn.site.'
       : 'Для Финляндии нужен отдельно выданный адрес вида ключ.fi.mnebyvpn.site.';
@@ -694,6 +742,7 @@ get('apply-new-dot').addEventListener('click', async () => {
     // A protected IPC acknowledgement proves that the service stored the
     // profile. Its status publication can lag behind by one polling cycle.
     systemDnsConfigured = true;
+    savedProfileRegion = personalRegion(host);
     profileEditing = false;
     const goHome = returnHomeAfterSave || requestedRegion !== null;
     requestedRegion = null;
@@ -701,13 +750,13 @@ get('apply-new-dot').addEventListener('click', async () => {
     homeFailure = '';
     get('dot-help').textContent = 'Адрес DoT без https:// и порта';
     get('dot-host').value = '';
+    get('dot-host').removeAttribute('aria-invalid');
     dotInputRevision += 1;
     setTestStep('dot-status', 'dot-diag-state', 'Не проверено', 'pending');
     setTestStep('proxy-status', 'proxy-diag-state', 'Не проверено', 'pending');
     get('system-dns-message').textContent = message;
     if (goHome) {
       openTab('home');
-      get('toggle-system-dns').focus();
     }
   } catch (error) {
     profileNotice = 'Не удалось сохранить: ' + String(error);
@@ -718,6 +767,7 @@ get('apply-new-dot').addEventListener('click', async () => {
     button.disabled = false;
     get('dot-host').disabled = false;
     renderHomeConnection();
+    if (!document.getElementById('home').classList.contains('hidden')) get('toggle-system-dns').focus();
   }
 });
 

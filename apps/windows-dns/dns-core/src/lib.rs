@@ -54,6 +54,9 @@ pub struct ServiceReport {
     pub adapter_count: Option<u32>,
     #[serde(default)]
     pub configured: bool,
+    /// Country only, never the personal bearer hostname.
+    #[serde(default)]
+    pub profile_region: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
 }

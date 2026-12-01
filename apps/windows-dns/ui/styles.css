@@ -238,3 +238,13 @@ body{background:#070a18;min-width:320px}
 #status:not(:empty){position:fixed;bottom:0;left:0;right:0;padding:6px 12px;background:#090d1c;z-index:4}
 .primary:not(.power-toggle){background:#27e6ff;color:#07182b}.secondary{background:#141c36;border-color:#2b3550;color:#d3dbed}
 @media(prefers-reduced-motion:reduce){.home-dashboard.is-active .power-toggle{animation:none}}
+
+/* Keyboard-accessible navigation, explicit selected-state shape and compact reflow. */
+.region-button{min-height:44px}
+.region-button.selected{border:2px solid #65e9ff;padding:11px 4px;box-shadow:inset 0 0 0 2px #0e2638}
+.home-dashboard.is-active .power-toggle::after{content:'';position:absolute;inset:7px;border:1px solid currentColor;border-radius:50%;pointer-events:none}
+#settings .section-heading{justify-content:flex-start;gap:12px}
+#diagnostics .section-heading{flex-wrap:wrap}
+#settings .section-heading h1,#diagnostics .section-heading h1{margin:0}
+.menu-drawer .tab,.hamburger{min-height:44px}
+@media(forced-colors:active){.region-button.selected,.home-dashboard.is-active .power-toggle{border:4px double Highlight}.power-toggle::before{forced-color-adjust:none;background:ButtonText}.home-dashboard.is-active .power-toggle::after{border-color:Highlight}}

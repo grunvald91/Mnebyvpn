@@ -85,7 +85,10 @@ const invoke = async (command, args = {}) => {
   if (command === 'launch_system_dns_action') {
     actions.push({ ...args });
     if (commandFailure && args.action === 'Enable') throw new Error(commandFailure);
-    if (args.action === 'Save') status.configured = true;
+    if (args.action === 'Save') {
+      status.configured = true;
+      status.profile_region = args.host.endsWith('.dns.mnebyvpn.site') ? 'de' : args.host.endsWith('.fi.mnebyvpn.site') ? 'fi' : null;
+    }
     if (args.action === 'Enable') status.dns_state = 'active';
     if (args.action === 'Disable' || args.action === 'Repair') status.dns_state = 'disabled';
     if (args.action === 'TestSaved' && holdTest) {
@@ -137,9 +140,11 @@ assert.equal(elements['home-summary'].textContent, 'Выключен');
 // The menu is closed initially, opens, and closes with Escape.
 await elements['menu-button'].click();
 assert.equal(elements['menu-drawer'].hidden, false);
+assert.equal(elements.home.inert, true);
 assert.equal(elements['menu-button'].attributes['aria-expanded'], 'true');
 documentListeners.keydown({ key: 'Escape' });
 assert.equal(elements['menu-drawer'].hidden, true);
+assert.equal(elements.home.inert, false);
 assert.equal(elements['menu-button'].attributes['aria-expanded'], 'false');
 assert.equal(elements['menu-button'].focused, true);
 assert.equal(homeCard.classList.contains('is-active'), false);
@@ -257,6 +262,13 @@ elements['dot-host'].value = 'abcdefghijkl.dns.mnebyvpn.site';
 await elements['apply-new-dot'].click();
 await flush();
 assert.equal(actions.at(-1).host, 'abcdefghijkl.dns.mnebyvpn.site');
+assert.equal(regionButtons[0].attributes['aria-pressed'], 'true');
+await regionButtons[0].click();
+assert.equal(elements.home.classList.contains('hidden'), false, 'Same saved country must not open settings');
+await regionButtons[1].click();
+await elements['settings-back'].click();
+assert.equal(elements.home.classList.contains('hidden'), false, 'Cancel must return home');
+assert.equal(regionButtons[0].attributes['aria-pressed'], 'true', 'Cancel keeps saved profile');
 assert.equal(status.dns_state, 'disabled');
 assert.equal(elements['home'].classList.contains('hidden'), false);
 await regionButtons[1].click();

@@ -50,6 +50,13 @@ pub fn decode_status(raw: &[u8], current_ms: u64) -> Result<ServiceReport, Strin
         return Err("Service returned an unknown DNS controller state".into());
     }
     if status
+        .profile_region
+        .as_deref()
+        .is_some_and(|region| !matches!(region, "de" | "fi"))
+    {
+        return Err("Service returned an unknown profile region".into());
+    }
+    if status
         .last_error
         .as_ref()
         .is_some_and(|error| error.len() > 1024)
@@ -92,6 +99,7 @@ mod tests {
             dns_state: Some("disabled".to_owned()),
             adapter_count: Some(0),
             configured: false,
+            profile_region: None,
             last_error: None,
         }
     }
