@@ -685,16 +685,14 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                             );
                             break;
                         }
-                        if let Ok(report) =
-                            publish(
-                                &journal,
-                                &system_journal,
-                                "error",
-                                0,
-                                Some(&restore_error),
-                                probe_loopback(),
-                            )
-                        {
+                        if let Ok(report) = publish(
+                            &journal,
+                            &system_journal,
+                            "error",
+                            0,
+                            Some(&restore_error),
+                            probe_loopback(),
+                        ) {
                             if let Ok(mut current) = shared.write() {
                                 *current = report;
                             }

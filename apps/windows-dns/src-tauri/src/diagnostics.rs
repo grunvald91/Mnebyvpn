@@ -39,7 +39,9 @@ fn normalize_check_host(input: &str) -> Result<String, String> {
                 || label.len() > 63
                 || label.starts_with('-')
                 || label.ends_with('-')
-                || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
     {
         return Err("Введите только домен, например youtube.com, без URL и порта".into());
@@ -119,7 +121,10 @@ mod tests {
 
     #[test]
     fn accepts_only_dns_names() {
-        assert_eq!(normalize_check_host(" YouTube.COM. ").unwrap(), "youtube.com");
+        assert_eq!(
+            normalize_check_host(" YouTube.COM. ").unwrap(),
+            "youtube.com"
+        );
         assert_eq!(normalize_check_host("").unwrap(), "");
         for bad in [
             "https://youtube.com",
