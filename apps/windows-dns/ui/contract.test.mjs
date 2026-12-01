@@ -87,3 +87,6 @@ assert.ok(css.includes(".power-toggle::before{content:'';position:absolute;left:
 new Script(animation, { filename: 'design.js' });
 
 assert.ok(js.includes('function personalRegion(host)'), 'Region mapping must be explicit and use the issuer contract');
+
+assert.ok(js.includes('connectionTestBusy()'), 'Serialize DNS commands with diagnostics');
+assert.ok(ipc.includes('Retry only before any opcode is sent'), 'Retry only pre-dispatch IPC connection failures');

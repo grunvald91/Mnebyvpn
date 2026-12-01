@@ -377,15 +377,28 @@ fn send_request(
     expected_service: &str,
     request: ControlRequest,
 ) -> Result<(), String> {
+    // Retry only before any opcode is sent. A busy pipe or a race between
+    // WaitNamedPipe and opening it must not cause a spurious failure.
     let pipe_name = wide(pipe_address);
-    if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } == 0 {
-        return Err("CONTROL_PIPE_UNAVAILABLE".to_owned());
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe_address)
-        .map_err(|_| "CONTROL_PIPE_UNAVAILABLE".to_owned())?;
+    let mut file = {
+        let mut connected = None;
+        for attempt in 0..8 {
+            if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } != 0 {
+                if let Ok(candidate) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(pipe_address)
+                {
+                    connected = Some(candidate);
+                    break;
+                }
+            }
+            if attempt < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+        connected.ok_or_else(|| "CONTROL_PIPE_UNAVAILABLE".to_owned())?
+    };
     validate_server_is_registered_service(file.as_raw_handle().cast(), expected_service)?;
     file.write_all(&[request.byte()])
         .map_err(|_| "Не удалось отправить команду службе DNS".to_owned())?;

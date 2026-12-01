@@ -65,7 +65,7 @@ document.addEventListener('keydown', event => {
 });
 for (const button of document.querySelectorAll('[data-region]')) {
   button.addEventListener('click', () => {
-    if (systemDnsOperationPending || systemDnsLoading) return;
+    if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
     homeFailure = '';
     if (!['disabled', 'not-installed'].includes(systemDnsState)) {
       get('home-action-hint').textContent = 'Выключите Smart DNS перед сменой страны.';
@@ -376,7 +376,7 @@ async function checkCompatibility() {
 get('check-compatibility').addEventListener('click', checkCompatibility);
 
 async function checkPersonalDot() {
-  if (dotLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const host = get('dot-host').value.trim();
   const requestRevision = dotInputRevision;
   const button = get('check-dot');
@@ -394,6 +394,7 @@ async function checkPersonalDot() {
     return;
   }
   dotLoading = true;
+  renderHomeConnection();
   button.disabled = true;
   result.classList.remove('good', 'bad');
   result.textContent = 'Проверяю TCP:853, сертификат TLS и DNS-ответы…';
@@ -426,6 +427,7 @@ async function checkPersonalDot() {
     diagnostic.textContent = 'DoT не подтверждён';
   } finally {
     dotLoading = false;
+    renderHomeConnection();
     button.disabled = false;
   }
 }
@@ -450,12 +452,12 @@ function renderProfileState() {
   get('profile-editor').hidden = saved;
   // Changing a live DoT profile is blocked by the service to protect DNS
   // recovery records. Make the restriction visible before any click.
-  get('edit-profile').disabled = systemDnsOperationPending ||
+  get('edit-profile').disabled = connectionTestBusy() || systemDnsOperationPending ||
     !['disabled', 'not-installed'].includes(systemDnsState);
 }
 
 get('edit-profile').addEventListener('click', () => {
-  if (systemDnsOperationPending ||
+  if (connectionTestBusy() || systemDnsOperationPending ||
       !['disabled', 'not-installed'].includes(systemDnsState)) return;
   profileEditing = true;
   renderProfileState();
@@ -464,6 +466,10 @@ get('edit-profile').addEventListener('click', () => {
 
 const SYSTEM_DNS_POLL_INTERVAL_MS = 2000;
 const SYSTEM_DNS_POLL_MAX_ATTEMPTS = 24;
+
+function connectionTestBusy() {
+  return fullTestLoading || dotLoading || proxySmokeLoading;
+}
 
 function renderHomeConnection() {
   const button = get('toggle-system-dns');
@@ -484,7 +490,7 @@ function renderHomeConnection() {
   const confirmed = active && systemDnsHealthy && !systemDnsOperationPending;
   const connecting = systemDnsState === 'starting';
   const recoveryNeeded = ['error', 'unknown'].includes(systemDnsState);
-  const busy = systemDnsLoading || systemDnsOperationPending ||
+  const busy = connectionTestBusy() || systemDnsLoading || systemDnsOperationPending ||
     ['restoring', 'checking'].includes(systemDnsState);
   summary.textContent = active && !systemDnsHealthy ? 'DNS не отвечает' : labels[systemDnsState] || labels.unknown;
   button.textContent = systemDnsOperationPending
@@ -582,7 +588,8 @@ async function watchSystemDnsAction(action, generation) {
     if (generation !== systemDnsPollGeneration) return;
     const state = await refreshSystemDns();
     if (generation !== systemDnsPollGeneration) return;
-    if (state === expected || state === 'error') {
+    if ((state === expected && (action !== 'Enable' || systemDnsHealthy)) ||
+        (state === 'error' && action !== 'Enable')) {
       systemDnsOperationPending = false;
       systemDnsPendingAction = null;
       renderHomeConnection();
@@ -593,12 +600,17 @@ async function watchSystemDnsAction(action, generation) {
   systemDnsOperationPending = false;
   systemDnsPendingAction = null;
   await refreshSystemDns();
-  homeFailure = 'Не удалось подтвердить изменение. Откройте «Проверка».';
+  if (generation !== systemDnsPollGeneration) return;
+  if (systemDnsState === expected && (action !== 'Enable' || systemDnsHealthy)) {
+    homeFailure = '';
+  } else {
+    homeFailure = systemDnsLastError || 'Не удалось подтвердить изменение. Откройте «Проверка».';
+  }
   renderHomeConnection();
 }
 
 async function requestSystemDns(action) {
-  if (systemDnsLoading || systemDnsOperationPending || typeof invoke !== 'function') return;
+  if (connectionTestBusy() || systemDnsLoading || systemDnsOperationPending || typeof invoke !== 'function') return;
   homeFailure = '';
   // Once configured, the normal power button reuses the protected profile.
   // A new hostname is installed only through the explicit Settings action.
@@ -632,6 +644,10 @@ async function requestSystemDns(action) {
     homeFailure = 'Ошибка: ' + String(error);
     renderHomeConnection();
     get('system-dns-message').textContent = homeFailure;
+    if (String(error).includes('CONTROL_PIPE_UNAVAILABLE')) {
+      homeFailure = 'Служба управления DNS недоступна. Настройки → Службы и восстановление.';
+      renderHomeConnection();
+    }
   }
 }
 
@@ -642,7 +658,7 @@ get('apply-new-dot').addEventListener('click', async () => {
     get('dot-host').focus();
     return;
   }
-  if (systemDnsOperationPending || systemDnsLoading) return;
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
   if (!['disabled', 'not-installed'].includes(systemDnsState)) {
     get('system-dns-message').textContent = 'Сначала выключите DNS на главной.';
     return;
@@ -693,7 +709,7 @@ get('apply-new-dot').addEventListener('click', async () => {
 });
 
 get('upgrade-system-service').addEventListener('click', async () => {
-  if (systemDnsOperationPending || systemDnsLoading) return;
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
   const button = get('upgrade-system-service');
   if (systemDnsState !== 'disabled') {
     get('upgrade-system-message').textContent =
@@ -727,7 +743,7 @@ get('toggle-system-dns').addEventListener('click', () => {
   void requestSystemDns(recoveryNeeded ? 'Disable' : 'Enable');
 });
 get('restore-system-dns').addEventListener('click', async () => {
-  if (systemDnsOperationPending) return;
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
   systemDnsOperationPending = true;
   systemDnsPendingAction = 'Disable';
   ++systemDnsPollGeneration;
@@ -776,7 +792,7 @@ get('toggle-all-adapters').addEventListener('click', () => {
 get('preflight-dns').addEventListener('click', preflightDns);
 
 async function smokeProxy() {
-  if (proxySmokeLoading || dotLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const host = get('dot-host').value.trim();
   const revision = dotInputRevision;
   const button = get('check-proxy');
@@ -794,6 +810,7 @@ async function smokeProxy() {
     return;
   }
   proxySmokeLoading = true;
+  renderHomeConnection();
   button.disabled = true;
   result.classList.remove('good', 'bad');
   result.textContent = 'Запускаю временный UDP-порт и проверяю передачу через TLS…';
@@ -820,6 +837,7 @@ async function smokeProxy() {
     result.classList.add('bad');
   } finally {
     proxySmokeLoading = false;
+    renderHomeConnection();
     button.disabled = false;
   }
 }
@@ -842,9 +860,10 @@ function setTestStep(id, diagnosticId, message, status) {
 // Use the saved profile in the LocalSystem service. No credential is
 // copied into the UI and no Windows DNS setting is changed by these tests.
 async function testSavedProfile(which = 'both') {
-  if (fullTestLoading || dotLoading || proxySmokeLoading || typeof invoke !== 'function') return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy() || typeof invoke !== 'function') return;
   const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
   fullTestLoading = true;
+  renderHomeConnection();
   buttons.forEach(button => { button.disabled = true; });
   try {
     if (which !== 'proxy') {
@@ -875,18 +894,19 @@ async function testSavedProfile(which = 'both') {
     showTestHeading('Не удалось проверить соединение', 'Подробности указаны ниже.');
   } finally {
     fullTestLoading = false;
+    renderHomeConnection();
     buttons.forEach(button => { button.disabled = false; });
   }
 }
 
 async function runAllTests() {
-  if (fullTestLoading || dotLoading || proxySmokeLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const input = get('dot-host');
   const host = input.value.trim();
   if (systemDnsConfigured && !profileEditing) {
     return testSavedProfile();
   }
-  if (requestedRegion && personalRegion(host.toLowerCase().replace(/\.$/, '')) !== requestedRegion) {
+  if (host && requestedRegion && personalRegion(host.toLowerCase().replace(/\.$/, '')) !== requestedRegion) {
     showTestHeading('Адрес другой страны', 'Вставьте персональный DNS именно выбранной страны.');
     input.focus();
     return;
@@ -904,6 +924,7 @@ async function runAllTests() {
   const revision = dotInputRevision;
   const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
   fullTestLoading = true;
+  renderHomeConnection();
   buttons.forEach(button => { button.disabled = true; });
   let phase = 'dot';
   setTestStep('dot-status', 'dot-diag-state', 'Проверяю сертификат TLS и DNS-ответы…', 'pending');
@@ -945,6 +966,7 @@ async function runAllTests() {
     }
   } finally {
     fullTestLoading = false;
+    renderHomeConnection();
     buttons.forEach(button => { button.disabled = false; });
   }
 }

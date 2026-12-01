@@ -72,6 +72,8 @@ const status = { dns_state: 'disabled', configured: false, recovery_state: 'clea
 let statusUnavailable = false;
 let commandFailure = null;
 let finishUpgrade = null;
+let holdTest = false;
+let finishTest = null;
 let statusReads = 0;
 let idleTick = null;
 const invoke = async (command, args = {}) => {
@@ -86,6 +88,9 @@ const invoke = async (command, args = {}) => {
     if (args.action === 'Save') status.configured = true;
     if (args.action === 'Enable') status.dns_state = 'active';
     if (args.action === 'Disable' || args.action === 'Repair') status.dns_state = 'disabled';
+    if (args.action === 'TestSaved' && holdTest) {
+      return new Promise(resolve => { finishTest = resolve; });
+    }
     if (args.action === 'Upgrade') {
       return new Promise(resolve => { finishUpgrade = resolve; });
     }
@@ -215,8 +220,20 @@ await elements['toggle-system-dns'].click();
 await flush();
 assert.equal(status.dns_state, 'active');
 
-// A saved-profile test uses LocalSystem IPC, not re-entered hostname.
-await elements['run-all-tests'].click();
+// A saved-profile test must not race with a service mutation.
+holdTest = true;
+const testInFlight = elements['run-all-tests'].click();
+await flush();
+assert.equal(elements['toggle-system-dns'].disabled, true);
+const beforeTestPower = actions.length;
+await elements['toggle-system-dns'].click();
+await flush();
+assert.equal(actions.length, beforeTestPower, 'Power must not interleave with a saved-profile test');
+finishTest('Подтверждено');
+await testInFlight;
+holdTest = false;
+assert.equal(elements['toggle-system-dns'].disabled, false);
+
 assert.ok(actions.some(action => action.action === 'TestSaved'));
 assert.equal(elements['dot-status'].textContent, 'TLS и DNS A/AAAA подтверждены');
 assert.ok(elements['proxy-status'].textContent.includes('Локальный DNS'));
