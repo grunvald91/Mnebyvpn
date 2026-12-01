@@ -205,7 +205,7 @@ footer { margin-top: auto; color: #8ca9ad; font-size: 11px; padding: 5px 0 0; }
 /* UI is real HTML, never a screenshot. Artwork: original website landing-earth.webp. */
 :root{--panel:#10182e;--line:#2b3550;--muted:#a5b2cf;--accent:#27e6ff;color:#d3dbed;background:#070a18}
 body{background:#070a18;min-width:320px}
-.app{position:relative;width:100%;min-height:100dvh;padding:0;gap:0;max-width:none}
+.app{--power-size:clamp(96px,min(35.6vw,27vh),164px);position:relative;width:100%;min-height:100dvh;padding:0;gap:0;max-width:none}
 .brandbar{height:52px;flex-shrink:0;padding:0 16px;justify-content:flex-start;background:#090d1c;border-bottom:1px solid #232c48;z-index:5}
 .brand{gap:7px;color:#d3dbed;letter-spacing:0;font-weight:400;font-size:18px}
 .brand b{color:#fff}.brand svg{width:27px;height:24px}
@@ -215,7 +215,7 @@ body{background:#070a18;min-width:320px}
 .home-view:has(.is-active)::before{background:linear-gradient(180deg,transparent 30%,rgba(7,10,24,.16) 65%,#070a18 98%)}
 .home-dashboard{position:static;min-height:0;padding:0;border:0;border-radius:0;background:transparent;display:block}
 #network-animation{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.power-toggle,.home-dashboard.is-active .power-toggle{position:fixed;left:50%;top:50%;width:clamp(104px,35.6vw,164px);height:clamp(104px,35.6vw,164px);min-height:0;max-width:none;transform:translate(-50%,-50%);border-radius:50%;border:3px solid #3a4766;background:rgba(8,14,32,.78);backdrop-filter:blur(10px);color:#6f7d9c;display:block;font-size:0;padding:0;margin:0;z-index:2;line-height:0}
+.power-toggle,.home-dashboard.is-active .power-toggle{position:fixed;left:50%;top:50%;width:var(--power-size);height:var(--power-size);min-height:0;max-width:none;transform:translate(-50%,-50%);border-radius:50%;border:3px solid #3a4766;background:rgba(8,14,32,.78);backdrop-filter:blur(10px);color:#6f7d9c;display:block;font-size:0;padding:0;margin:0;z-index:2;line-height:0}
 .power-toggle::before{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;width:42%;height:42%;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M24 5v18M13 12a17 17 0 1 0 22 0' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat}
 .home-dashboard .power-toggle:hover:not(:disabled){background:rgba(8,24,48,.9)}
 .home-dashboard.is-active .power-toggle,.home-dashboard.is-active .power-toggle:hover:not(:disabled){color:#bdf8ff;border-color:#4df0ff;background:rgba(8,70,95,.65);box-shadow:0 0 16px #27e6ff,0 0 46px #27e6ff80,inset 0 0 36px #27e6ff55;animation:design-pulse 2.4s ease-in-out infinite}
@@ -223,7 +223,7 @@ body{background:#070a18;min-width:320px}
 .home-dashboard.is-pending .power-toggle{border-style:dashed}
 @keyframes design-pulse{50%{box-shadow:0 0 20px #27e6ff,0 0 60px #27e6ff99,inset 0 0 42px #27e6ff66}}
 .sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.home-action-hint{position:fixed;left:10%;right:10%;top:calc(50% + clamp(58px,18vw,88px) + 10px);bottom:auto;max-height:calc(36vh - clamp(58px,18vw,88px) - 48px);overflow:auto;max-width:none;color:#e3e9fb;text-align:center;font-size:12px;background:#090d1cdd;border-radius:7px;padding:5px;z-index:2}
+.home-action-hint{position:fixed;left:10%;right:10%;top:calc(50% + var(--power-size)/2 + 8px);bottom:calc(14% + 34px);overflow:auto;max-width:none;color:#e3e9fb;text-align:center;font-size:12px;background:#090d1cdd;border-radius:7px;padding:5px;z-index:2}
 .region-row{position:fixed;left:50%;top:86%;width:min(80vw,368px);transform:translate(-50%,-50%);display:flex;gap:7px;padding:6px;background:#090d1cf5;border:1px solid #232c48;border-radius:23px;z-index:2}
 .region-button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:8px;padding:12px 5px;border:1px solid #2b3550;border-radius:17px;background:#12192e;color:#d3dbed;font-size:clamp(12px,4vw,17px)}
 .region-button:hover{border-color:#27e6ff}.flag{flex:none;width:23px;height:23px;border-radius:50%;border:1px solid #ffffff22}

@@ -251,6 +251,8 @@ const beforeGerman = actions.length;
 elements['dot-host'].value = 'abcdefghijkl.de.mnebyvpn.site';
 await elements['apply-new-dot'].click();
 assert.equal(actions.length, beforeGerman, 'Do not accept invented German zone');
+await idleTick();
+assert.ok(elements['system-dns-message'].textContent.includes('ключ.dns.mnebyvpn.site'), 'Invalid-profile feedback must survive idle polling');
 elements['dot-host'].value = 'abcdefghijkl.dns.mnebyvpn.site';
 await elements['apply-new-dot'].click();
 await flush();
@@ -287,12 +289,26 @@ await upgrading;
 await flush();
 assert.equal(elements['toggle-system-dns'].disabled, false);
 
+// An unavailable status pipe must not prevent an explicit guarded upgrade.
+statusUnavailable = true;
+await idleTick();
+const beforeUnavailableUpgrade = actions.length;
+const unavailableUpgrade = elements['upgrade-system-service'].click();
+await flush();
+assert.equal(actions.length, beforeUnavailableUpgrade + 1);
+assert.equal(actions.at(-1).action, 'Upgrade');
+finishUpgrade('Обновлено');
+await unavailableUpgrade;
+assert.ok(elements['upgrade-system-message'].textContent.includes('не подтверждено'));
+
 // Recovery can never claim fully verified state if status is unreachable.
 statusUnavailable = true;
 await elements['restore-system-dns'].click();
 await flush();
 assert.ok(elements['system-dns-message'].textContent.includes('не подтверждено'),
   'Do not falsely claim verified recovery after status failure');
+await idleTick();
+assert.ok(elements['system-dns-message'].textContent.includes('не подтверждено'), 'Recovery uncertainty must survive polling');
 
 elements['check-domain'].value = 'youtube.com';
 await elements['check-compatibility'].click();

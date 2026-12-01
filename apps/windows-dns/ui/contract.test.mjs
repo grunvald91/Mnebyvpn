@@ -90,3 +90,6 @@ assert.ok(js.includes('function personalRegion(host)'), 'Region mapping must be 
 
 assert.ok(js.includes('connectionTestBusy()'), 'Serialize DNS commands with diagnostics');
 assert.ok(ipc.includes('Retry only before any opcode is sent'), 'Retry only pre-dispatch IPC connection failures');
+
+assert.ok(ipc.includes('Control response receipt'), 'Do not disconnect before the reply can be consumed');
+assert.ok(css.includes('--power-size:clamp(96px,min(35.6vw,27vh),164px)'), 'Power and error area must fit short windows');

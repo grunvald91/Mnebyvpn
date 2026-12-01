@@ -493,9 +493,20 @@ fn serve_control_client(
     } else {
         CONTROL_REJECT
     };
-    bounded_io(pipe, "Control response", |overlapped, count| unsafe {
+    let sent = bounded_io(pipe, "Control response", |overlapped, count| unsafe {
         WriteFile(pipe, (&byte as *const u8).cast(), 1, count, overlapped)
     })?;
+    if sent != 1 {
+        return Err("Incomplete DNS control response".to_owned());
+    }
+    // DisconnectNamedPipe discards unread data. Give the client time to
+    // consume the response and close its handle before reusing this instance.
+    // The existing client already closes after reading the byte. No protocol
+    // change, unbounded flush or additional privilege is needed.
+    let mut receipt = 0u8;
+    let _ = bounded_io(pipe, "Control response receipt", |overlapped, count| unsafe {
+        ReadFile(pipe, (&mut receipt as *mut u8).cast(), 1, count, overlapped)
+    });
     Ok(())
 }
 
