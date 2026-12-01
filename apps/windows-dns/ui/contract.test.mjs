@@ -93,3 +93,6 @@ assert.ok(ipc.includes('Retry only before any opcode is sent'), 'Retry only pre-
 
 assert.ok(ipc.includes('Control response receipt'), 'Do not disconnect before the reply can be consumed');
 assert.ok(css.includes('--power-size:clamp(96px,min(35.6vw,27vh),164px)'), 'Power and error area must fit short windows');
+
+assert.ok(html.includes('id="settings-back"') && html.includes('id="diagnostics-back"'), 'Settings and diagnostics need a direct path back');
+assert.ok(js.includes('savedProfileRegion') && js.includes('setMenuBackgroundInert'), 'Country selection and keyboard focus must reflect actual state');

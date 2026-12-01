@@ -69,7 +69,10 @@ fn publish(
     };
     let saved_profile = journal.read_controller_config().ok().flatten();
     let profile_region = saved_profile.as_ref().and_then(|config| {
-        let (_, zone) = config.dot_host.split_once('.')?;
+        let (label, zone) = config.dot_host.split_once('.')?;
+        if label.len() != 12 || !label.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
         match zone {
             "dns.mnebyvpn.site" => Some("de".to_owned()),
             "fi.mnebyvpn.site" => Some("fi".to_owned()),

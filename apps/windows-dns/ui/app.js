@@ -54,6 +54,11 @@ function openTab(tab) {
 
 for (const button of document.querySelectorAll('[data-tab]')) {
   button.addEventListener('click', () => {
+    if (button.dataset.tab === 'home' && !systemDnsOperationPending &&
+        !systemDnsLoading && !connectionTestBusy()) {
+      returnHome();
+      return;
+    }
     openTab(button.dataset.tab);
     if (button.dataset.tab === 'home') get('toggle-system-dns').focus();
     else get(button.dataset.tab + '-back').focus();
@@ -527,7 +532,10 @@ function renderHomeConnection() {
   };
   const active = systemDnsState === 'active';
   const confirmed = active && systemDnsHealthy && !systemDnsOperationPending;
-  if (confirmed) homeFailure = '';
+  if (confirmed) {
+    homeFailure = '';
+    if (profileNotice.startsWith('Ошибка:')) profileNotice = '';
+  }
   const connecting = systemDnsState === 'starting';
   const recoveryNeeded = ['error', 'unknown'].includes(systemDnsState);
   const busy = connectionTestBusy() || systemDnsLoading || systemDnsOperationPending ||

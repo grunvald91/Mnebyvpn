@@ -39,6 +39,26 @@ jobs:
           node apps/windows-dns/ui/contract.test.mjs
           node apps/windows-dns/ui/flow.test.mjs
 
+      - name: Browser UX and responsive layout smoke (mock IPC)
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'mneby-ui-playwright'
+          npm install --prefix $prefix --no-audit --no-fund --ignore-scripts playwright@1.58.2
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright installation failed' }
+          $env:NODE_PATH = Join-Path $prefix 'node_modules'
+          $env:MNEBY_UI_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'mneby-ui-screenshots'
+          node apps/windows-dns/tests/browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Browser UX smoke failed' }
+
+      - name: Save browser UX screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dns-ux-screenshots
+          path: ${{ runner.temp }}/mneby-ui-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Read-only Windows network compatibility smoke
         shell: powershell
         run: |
