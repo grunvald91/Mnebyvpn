@@ -77,6 +77,11 @@ assert.ok(css.includes('left:50%;top:50%'), 'Power button must be centered');
 assert.ok(js.includes("active && systemDnsHealthy && !systemDnsOperationPending"), 'No glow before confirmed service health');
 const animation = readFileSync(new URL('design.js', base), 'utf8');
 assert.ok(animation.includes("document.visibilityState==='visible'") && animation.includes('cancelAnimationFrame'), 'Stop animation while hidden');
-assert.ok(readFileSync(new URL('world.jpg', base)).length > 10000, 'Approved artwork missing');
+const artwork = readFileSync(new URL('world.webp', base));
+assert.equal(artwork.toString('ascii', 0, 4), 'RIFF');
+assert.equal(artwork.toString('ascii', 8, 12), 'WEBP');
+assert.ok(artwork.length > 10000, 'Original website artwork missing');
+assert.ok(!css.includes('world.jpg'), 'Never use the old screenshot as artwork');
+assert.ok(css.includes(".power-toggle::before{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)"), 'Power glyph must also be centered');
 
 new Script(animation, { filename: 'design.js' });

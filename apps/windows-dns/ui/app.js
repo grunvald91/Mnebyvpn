@@ -13,6 +13,7 @@ let proxySmokeLoading = false;
 let dotInputRevision = 0;
 let fullTestLoading = false;
 let requestedRegion = null;
+let homeFailure = '';
 
 function closeDesignMenu() {
   const drawer = get('menu-drawer');
@@ -57,6 +58,7 @@ document.addEventListener('keydown', event => {
 for (const button of document.querySelectorAll('[data-region]')) {
   button.addEventListener('click', () => {
     if (systemDnsOperationPending || systemDnsLoading) return;
+    homeFailure = '';
     if (!['disabled', 'not-installed'].includes(systemDnsState)) {
       get('home-action-hint').textContent = 'Выключите Smart DNS перед сменой страны.';
       return;
@@ -491,14 +493,14 @@ function renderHomeConnection() {
   home.classList.toggle('is-error', recoveryNeeded);
   renderProfileState();
   hint.textContent = systemDnsOperationPending
-    ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : '')
-    : active && !systemDnsHealthy ? 'DNS не отвечает. Откройте «Проверка».'
-    : recoveryNeeded || (systemDnsState === 'disabled' && systemDnsLastError)
-      ? (systemDnsLastError ? String(systemDnsLastError).slice(0, 160) : 'Откройте «Проверка»')
-      : (systemDnsState === 'not-installed' || systemDnsState === 'disabled') &&
-          !systemDnsConfigured && !get('dot-host').value.trim()
-        ? 'Адрес DNS — в настройках'
-        : '';
+    ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : button.textContent)
+    : homeFailure || (systemDnsState === 'checking' ? 'Проверяю службу DNS…'
+      : active && !systemDnsHealthy ? (systemDnsLastError || 'DNS не отвечает. Откройте «Проверка».')
+      : recoveryNeeded || (systemDnsState === 'disabled' && systemDnsLastError)
+        ? (systemDnsLastError ? String(systemDnsLastError).slice(0, 160) : 'Откройте «Проверка»')
+        : (systemDnsState === 'not-installed' || systemDnsState === 'disabled') &&
+            !systemDnsConfigured && !get('dot-host').value.trim()
+          ? 'Укажите персональный DNS в настройках' : '');
 }
 
 async function refreshSystemDns() {
@@ -582,12 +584,13 @@ async function watchSystemDnsAction(action, generation) {
   systemDnsOperationPending = false;
   systemDnsPendingAction = null;
   await refreshSystemDns();
-  get('home-action-hint').textContent =
-    'Не удалось подтвердить изменение. Откройте «Проверка».';
+  homeFailure = 'Не удалось подтвердить изменение. Откройте «Проверка».';
+  renderHomeConnection();
 }
 
 async function requestSystemDns(action) {
   if (systemDnsLoading || systemDnsOperationPending || typeof invoke !== 'function') return;
+  homeFailure = '';
   // Once configured, the normal power button reuses the protected profile.
   // A new hostname is installed only through the explicit Settings action.
   const host = null;
@@ -616,7 +619,9 @@ async function requestSystemDns(action) {
     get('system-dns-message').textContent = 'Не удалось управлять DNS: ' + String(error);
     systemDnsLoading = false;
     await refreshSystemDns();
-    get('home-action-hint').textContent = 'Ошибка: ' + String(error);
+    homeFailure = 'Ошибка: ' + String(error);
+    renderHomeConnection();
+    get('system-dns-message').textContent = homeFailure;
   }
 }
 
@@ -651,11 +656,16 @@ get('apply-new-dot').addEventListener('click', async () => {
     // profile. Its status publication can lag behind by one polling cycle.
     systemDnsConfigured = true;
     profileEditing = false;
+    const savedRegion = requestedRegion;
+    requestedRegion = null;
+    homeFailure = '';
+    get('dot-help').textContent = 'Адрес DoT без https:// и порта';
     get('dot-host').value = '';
     dotInputRevision += 1;
     setTestStep('dot-status', 'dot-diag-state', 'Не проверено', 'pending');
     setTestStep('proxy-status', 'proxy-diag-state', 'Не проверено', 'pending');
     get('system-dns-message').textContent = message;
+    if (savedRegion) openTab('home');
   } catch (error) {
     get('system-dns-message').textContent = 'Не удалось сохранить: ' + String(error);
   } finally {

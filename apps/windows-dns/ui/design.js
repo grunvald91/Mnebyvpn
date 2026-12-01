@@ -5,8 +5,8 @@ if(!ctx)return;
 const home=document.querySelector('.home-dashboard'),view=document.getElementById('home');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 function shouldAnimate(){return document.visibilityState==='visible'&&!view.classList.contains('hidden')&&home.classList.contains('is-active')&&!reduced.matches;}
-// точки на Земле (координаты картинки 716×716)
-const N=[[195,300],[255,225],[320,198],[385,185],[450,215],[500,240],[545,205],[520,285],[575,235]];
+// Координаты узлов на исходном landing-earth.webp (941×1672).
+const N=[[432,565],[544,500],[640,533],[720,490],[810,510],[920,539],[710,580],[864,616],[592,622]];
 const L=[[0,4],[1,5],[2,6],[0,8],[3,7],[1,8],[4,7],[0,6],[2,5]];
 let glow=0,w=0,h=0,dpr=1,raf=0;
 function resize(){dpr=Math.min(2,devicePixelRatio||1);w=cv.clientWidth;h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;ctx.setTransform(dpr,0,0,dpr,0,0)}
@@ -16,7 +16,7 @@ function bez(a,b,t,lift){const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2-lift,u=1-t;
 function frame(ms){
   raf=0;
   if (!shouldAnimate()) { glow=0; ctx.clearRect(0,0,w,h); return; }
-  const on=true,t=ms/1000,s=Math.max(w,h)/716,dx=(w-716*s)/2,dy=(h-716*s)/2;
+  const on=true,t=ms/1000,s=w/941,dx=0,dy=0;
   glow+=((on?1:0)-glow)*.05;
   ctx.clearRect(0,0,w,h);
   if(glow>.01){

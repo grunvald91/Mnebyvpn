@@ -70,6 +70,7 @@ const document = {
 const actions = [];
 const status = { dns_state: 'disabled', configured: false, recovery_state: 'clear', last_error: null, probe: { ipv4: { ok: true }, ipv6: { ok: true } } };
 let statusUnavailable = false;
+let commandFailure = null;
 let finishUpgrade = null;
 let statusReads = 0;
 let idleTick = null;
@@ -81,6 +82,7 @@ const invoke = async (command, args = {}) => {
   }
   if (command === 'launch_system_dns_action') {
     actions.push({ ...args });
+    if (commandFailure && args.action === 'Enable') throw new Error(commandFailure);
     if (args.action === 'Save') status.configured = true;
     if (args.action === 'Enable') status.dns_state = 'active';
     if (args.action === 'Disable' || args.action === 'Repair') status.dns_state = 'disabled';
@@ -153,11 +155,20 @@ assert.equal(elements['profile-saved'].hidden, false);
 assert.equal(elements['profile-editor'].hidden, true);
 assert.equal(elements['dot-host'].value, '', 'Personal host should not remain in the form');
 
+// A failed real IPC command must remain visible after idle status refresh.
+commandFailure = 'TEST_ENABLE_FAILURE';
+await elements['toggle-system-dns'].click();
+await flush();
+assert.ok(elements['home-action-hint'].textContent.includes('TEST_ENABLE_FAILURE'));
+await idleTick();
+assert.ok(elements['home-action-hint'].textContent.includes('TEST_ENABLE_FAILURE'), 'Do not erase a connection failure during periodic refresh');
+commandFailure = null;
+
 // A single Home click now activates the saved profile.
 await elements['toggle-system-dns'].click();
 await flush();
-assert.equal(actions[1].action, 'Enable');
-assert.equal(actions[1].host, null);
+assert.equal(actions.at(-1).action, 'Enable');
+assert.equal(actions.at(-1).host, null);
 assert.equal(status.dns_state, 'active');
 assert.equal(homeCard.classList.contains('is-active'), true, 'Glow requires confirmed healthy DNS');
 status.probe.ipv4.ok = false;
