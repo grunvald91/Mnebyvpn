@@ -13,6 +13,33 @@ import {deriveSubscriptionAwgIdentity,verifiedIncyAwgLine}
 import {germanWebSocketOnly}
   from '../../packages/provisioning/src/incy-subscription-presentation.ts';
 
+// SIGTERM only requests shutdown; wait for the child to actually exit before
+// removing its database. A bounded SIGKILL fallback handles a stuck fixture.
+async function stopFixture(child:ChildProcess|undefined):Promise<void>{
+  if(!child||child.exitCode!==null||child.signalCode!==null||!child.pid)return;
+  await new Promise<void>((resolve)=>{
+    const timer=setTimeout(()=>child.kill('SIGKILL'),3000);
+    child.once('exit',()=>{clearTimeout(timer);resolve();});
+    child.kill('SIGTERM');
+  });
+}
+
+// Never force-disconnect a PostgreSQL session during test teardown. A socket
+// may still be closing after pool.end() or process exit; retry only that case.
+async function dropFixtureDatabase(admin:Pool,name:string):Promise<void>{
+  assert.match(name,/^mnebyvpn_sub_[0-9a-f]{12}$/);
+  for(let attempt=0;attempt<30;attempt++){
+    try{
+      await admin.query(`DROP DATABASE "${name}"`);
+      return;
+    }catch(err){
+      if((err as {code?:string}).code!=='55006'||attempt===29)throw err;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  }
+}
+
+
 test('public HTTPS subscription bridge serves only node-verified active bearer tokens',async()=>{
  const db='postgresql://'+(process.env.PGUSER||'test')+':'+
   (process.env.PGPASSWORD||'test')+'@'+(process.env.PGHOST||'localhost')+':'+
@@ -219,7 +246,7 @@ test('public HTTPS subscription bridge serves only node-verified active bearer t
      .toString('utf8').trim().split('\n').filter(line=>!line.startsWith('#')).join('\n').split('\n');
    assert.equal(delivered.length,2);
    assert.equal(decodeURIComponent(new URL(delivered[0]!).hash.slice(1)),
-      'MNEBYVPN Нидерланды');
+      '🇳🇱 MNEBYVPN Нидерланды');
    assert.equal(delivered[1],displayedWs);
    const forKaring=await fetch(root+'/sub/'+issued!.token+'?client=karing');
    assert.deepEqual(Buffer.from((await forKaring.text()).trim(),'base64')
@@ -297,7 +324,7 @@ test('public HTTPS subscription bridge serves only node-verified active bearer t
    await pool.query('UPDATE vpn_subscription_links SET revoked_at=now() WHERE entitlement_id=$1',[entitlement]);
    assert.equal((await fetch(root+'/sub/'+issued!.token)).status,404);
  } finally {
-   child?.kill('SIGTERM');
+   await stopFixture(child);
    await new Promise<void>(resolve=>worker.close(()=>resolve()));
    await pool.query("UPDATE vpn_release_flags SET enabled=false WHERE feature='vpn_additional_nodes'").catch(()=>{});
    await pool.query('DELETE FROM vpn_additional_node_receipts WHERE entitlement_id=$1',[entitlement]).catch(()=>{});
@@ -516,17 +543,25 @@ test('public /sub keeps verified FI AWG available when DE bridge fails and retur
 
    // 4. Both healthy -> /sub returns 200 with FI AWG and DE WS.
    await pool.query("UPDATE vpn_release_flags SET enabled=true WHERE feature='vpn_awg_clients'");
-   const bothUp=await fetch(root+'/sub/'+issued!.token+'?client=karing');
-   assert.equal(bothUp.status,200);
-   assert.deepEqual(Buffer.from((await bothUp.text()).trim(),'base64')
-     .toString('utf8').trim().split('\n'),[expectedFiLine,germanWebSocketOnly(profile)]);
- }finally{
-   child?.kill('SIGTERM');
-   await new Promise<void>(resolve=>worker.close(()=>resolve()));
-   await pool.end().catch(()=>{});
-   if(tempCreated){
-     await adminPool.query(`DROP DATABASE IF EXISTS "${tempDbName}" WITH (FORCE)`).catch(()=>{});
+   // The existing bearer must return both flags in all supported feed variants.
+   // Assert literal labels independently of the production rendering helpers.
+   for(const suffix of ['', '?client=incy', '?client=karing']){
+     const bothUp:Response=await fetch(root+'/sub/'+issued!.token+suffix);
+     assert.equal(bothUp.status,200);
+     const lines=Buffer.from((await bothUp.text()).trim(),'base64')
+       .toString('utf8').trim().split('\n').filter(line=>!line.startsWith('#'));
+     assert.deepEqual(lines,[expectedFiLine,germanWebSocketOnly(profile)]);
+     assert.deepEqual(lines.map(line=>decodeURIComponent(line.slice(line.indexOf('#')+1))),
+       ['🇫🇮 MNEBYVPN Финляндия','🇩🇪 MNEBYVPN Германия']);
    }
-   await adminPool.end().catch(()=>{});
+ }finally{
+   await stopFixture(child);
+   await new Promise<void>(resolve=>worker.close(()=>resolve()));
+   try{
+     await pool.end();
+     if(tempCreated)await dropFixtureDatabase(adminPool,tempDbName);
+   }finally{
+     await adminPool.end();
+   }
  }
 });
