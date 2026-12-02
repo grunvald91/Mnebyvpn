@@ -142,6 +142,11 @@ try {
         Start-Sleep -Milliseconds 400
     }
     if (-not $recovered) { throw "Named pipe did not recover after unresponsive client" }
+
+    # Protected profile migration and country selection with synthetic disabled
+    # profiles only. No public credentials or adapter DNS modifications.
+    & cargo run --release --manifest-path apps/windows-dns/setup/Cargo.toml --example regional_profiles_smoke --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'Protected regional profile smoke failed' }
 } catch {
     $smokeFailure = $_
 } finally {

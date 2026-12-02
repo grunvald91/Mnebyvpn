@@ -67,6 +67,16 @@ fn publish(
         (Ok(true), _) | (_, Ok(true)) => "pending",
         _ => "unreadable",
     };
+    let saved_profile = journal.read_controller_config().ok().flatten();
+    let profile_region = saved_profile
+        .as_ref()
+        .and_then(ControllerConfig::region)
+        .map(str::to_owned);
+    let saved_regions = ["de", "fi"]
+        .into_iter()
+        .filter(|region| matches!(journal.read_regional_profile(region), Ok(Some(_))))
+        .map(str::to_owned)
+        .collect();
     let report = ServiceReport {
         schema_version: 1,
         updated_at_ms: now_ms(),
@@ -74,10 +84,9 @@ fn publish(
         recovery_state: Some(recovery_state.to_owned()),
         dns_state: Some(state.to_owned()),
         adapter_count: Some(adapter_count),
-        configured: journal
-            .read_controller_config()
-            .map(|config| config.is_some())
-            .unwrap_or(false),
+        configured: saved_profile.is_some(),
+        profile_region,
+        saved_regions,
         last_error: last_error.map(|value| value.chars().take(1024).collect()),
     };
     let payload = serde_json::to_vec(&report)?;
@@ -391,11 +400,37 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                     upstream_addresses: addresses,
                 };
                 config.validate()?;
+                if let Some(previous) = journal.read_controller_config()? {
+                    journal.archive_regional_profile(&previous)?;
+                }
+                journal.archive_regional_profile(&config)?;
                 journal.write_controller_config(&config)
             };
             match request {
                 ControlRequest::ConfigureAndEnable(host) => save_profile(host, true),
                 ControlRequest::ConfigureOnly(host) => save_profile(host, false),
+                ControlRequest::SelectGermany | ControlRequest::SelectFinland => {
+                    journal.ensure_safe_to_enable()?;
+                    if journal
+                        .read_controller_config()?
+                        .is_some_and(|config| config.enabled)
+                        || !matches!(active_localhost_resolver_present(), Ok(false))
+                    {
+                        return Err("Сначала восстановите исходный DNS".to_owned());
+                    }
+                    let region = if request == ControlRequest::SelectGermany {
+                        "de"
+                    } else {
+                        "fi"
+                    };
+                    let selected = journal
+                        .read_regional_profile(region)?
+                        .ok_or_else(|| "Нет сохранённого DNS выбранной страны".to_owned())?;
+                    if let Some(previous) = journal.read_controller_config()? {
+                        journal.archive_regional_profile(&previous)?;
+                    }
+                    journal.write_controller_config(&selected)
+                }
                 ControlRequest::ProbeSaved => {
                     // Read-only, with pinned IPs so Windows DNS is never used
                     // to resolve its own DoT hostname after activation.
@@ -685,16 +720,14 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                             );
                             break;
                         }
-                        if let Ok(report) =
-                            publish(
-                                &journal,
-                                &system_journal,
-                                "error",
-                                0,
-                                Some(&restore_error),
-                                probe_loopback(),
-                            )
-                        {
+                        if let Ok(report) = publish(
+                            &journal,
+                            &system_journal,
+                            "error",
+                            0,
+                            Some(&restore_error),
+                            probe_loopback(),
+                        ) {
                             if let Ok(mut current) = shared.write() {
                                 *current = report;
                             }

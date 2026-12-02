@@ -12,8 +12,34 @@ let dotLoading = false;
 let proxySmokeLoading = false;
 let dotInputRevision = 0;
 let fullTestLoading = false;
+let requestedRegion = null;
+let savedProfileRegion = null;
+let savedRegions = [];
+let homeFailure = '';
+let profileNotice = '';
+let returnHomeAfterSave = false;
+
+// DE uses the legacy dns zone; FI has a separate issued credential.
+// Never derive a FI credential from a German token.
+function personalRegion(host) {
+  const match = /^([a-z0-9]{12})\.(dns|fi)\.mnebyvpn\.site$/i.exec(host);
+  return match ? (match[2].toLowerCase() === 'dns' ? 'de' : 'fi') : null;
+}
+
+function setMenuBackgroundInert(inert) {
+  for (const panel of document.querySelectorAll('.view')) panel.inert = inert;
+}
+
+function closeDesignMenu() {
+  const drawer = get('menu-drawer');
+  drawer.hidden = true;
+  setMenuBackgroundInert(false);
+  get('menu-scrim').hidden = true;
+  get('menu-button').setAttribute('aria-expanded', 'false');
+}
 
 function openTab(tab) {
+  closeDesignMenu();
   for (const candidate of document.querySelectorAll('[data-tab]')) {
     const active = candidate.dataset.tab === tab;
     candidate.classList.toggle('active', active);
@@ -24,12 +50,83 @@ function openTab(tab) {
     panel.classList.toggle('hidden', panel.id !== tab);
   }
   if (tab === 'diagnostics') void refreshStatus();
-  if (tab === 'settings') void refreshSystemDns();
+  if (tab === 'settings' && !systemDnsOperationPending) void refreshSystemDns();
 }
 
 for (const button of document.querySelectorAll('[data-tab]')) {
-  button.addEventListener('click', () => openTab(button.dataset.tab));
+  button.addEventListener('click', () => {
+    if (button.dataset.tab === 'home' && !systemDnsOperationPending &&
+        !systemDnsLoading && !connectionTestBusy()) {
+      returnHome();
+      return;
+    }
+    openTab(button.dataset.tab);
+    if (button.dataset.tab === 'home') get('toggle-system-dns').focus();
+    else get(button.dataset.tab + '-back').focus();
+  });
 }
+
+get('menu-button').addEventListener('click', () => {
+  const drawer = get('menu-drawer');
+  if (!drawer.hidden) { closeDesignMenu(); get('menu-button').focus(); return; }
+  drawer.hidden = false;
+  setMenuBackgroundInert(true);
+  get('menu-scrim').hidden = false;
+  get('menu-button').setAttribute('aria-expanded', 'true');
+  drawer.querySelector('button')?.focus();
+});
+get('menu-scrim').addEventListener('click', () => { closeDesignMenu(); get('menu-button').focus(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !get('menu-drawer').hidden) {
+    closeDesignMenu(); get('menu-button').focus();
+  }
+});
+for (const button of document.querySelectorAll('[data-region]')) {
+  button.addEventListener('click', async () => {
+    if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
+    if (systemDnsConfigured && savedProfileRegion === button.dataset.region && !profileEditing) {
+      get('toggle-system-dns').focus();
+      return;
+    }
+    homeFailure = '';
+    if (!['active', 'disabled', 'not-installed'].includes(systemDnsState)) {
+      homeFailure = 'Сначала восстановите DNS центральной кнопкой.';
+      renderHomeConnection();
+      return;
+    }
+    if (savedRegions.includes(button.dataset.region)) {
+      await switchSavedRegion(button.dataset.region);
+      return;
+    }
+    profileNotice = '';
+    requestedRegion = button.dataset.region;
+    returnHomeAfterSave = true;
+    profileEditing = true;
+    openTab('settings');
+    renderProfileState();
+    const label = requestedRegion === 'de' ? 'Германии' : 'Финляндии';
+    get('dot-help').textContent = 'Вставьте персональный DNS ' + label + ' из подписки. Адрес понадобится только один раз.';
+    get('dot-host').focus();
+  });
+}
+
+function returnHome() {
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
+  requestedRegion = null;
+  returnHomeAfterSave = false;
+  profileEditing = false;
+  profileNotice = '';
+  get('dot-host').value = '';
+  dotInputRevision += 1;
+  get('dot-host').removeAttribute('aria-invalid');
+  get('dot-help').textContent = 'Вставьте персональный DNS из подписки.';
+  get('system-dns-message').textContent = '';
+  openTab('home');
+  renderHomeConnection();
+  get('toggle-system-dns').focus();
+}
+get('settings-back').addEventListener('click', returnHome);
+get('diagnostics-back').addEventListener('click', returnHome);
 
 async function hideToTray() {
   if (typeof invoke !== 'function') {
@@ -325,7 +422,7 @@ async function checkCompatibility() {
 get('check-compatibility').addEventListener('click', checkCompatibility);
 
 async function checkPersonalDot() {
-  if (dotLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const host = get('dot-host').value.trim();
   const requestRevision = dotInputRevision;
   const button = get('check-dot');
@@ -343,6 +440,7 @@ async function checkPersonalDot() {
     return;
   }
   dotLoading = true;
+  renderHomeConnection();
   button.disabled = true;
   result.classList.remove('good', 'bad');
   result.textContent = 'Проверяю TCP:853, сертификат TLS и DNS-ответы…';
@@ -375,6 +473,7 @@ async function checkPersonalDot() {
     diagnostic.textContent = 'DoT не подтверждён';
   } finally {
     dotLoading = false;
+    renderHomeConnection();
     button.disabled = false;
   }
 }
@@ -388,6 +487,7 @@ let idleStatusRefreshPending = false;
 let systemDnsOperationPending = false;
 let systemDnsPendingAction = null;
 let systemDnsState = 'checking';
+let systemDnsHealthy = false;
 let systemDnsConfigured = false;
 let systemDnsLastError = null;
 let profileEditing = false;
@@ -398,13 +498,16 @@ function renderProfileState() {
   get('profile-editor').hidden = saved;
   // Changing a live DoT profile is blocked by the service to protect DNS
   // recovery records. Make the restriction visible before any click.
-  get('edit-profile').disabled = systemDnsOperationPending ||
+  get('edit-profile').disabled = connectionTestBusy() || systemDnsOperationPending ||
     !['disabled', 'not-installed'].includes(systemDnsState);
 }
 
 get('edit-profile').addEventListener('click', () => {
-  if (systemDnsOperationPending ||
+  if (connectionTestBusy() || systemDnsOperationPending ||
       !['disabled', 'not-installed'].includes(systemDnsState)) return;
+  profileNotice = '';
+  requestedRegion = null;
+  get('dot-help').textContent = 'Вставьте персональный DNS из подписки.';
   profileEditing = true;
   renderProfileState();
   get('dot-host').focus();
@@ -412,6 +515,10 @@ get('edit-profile').addEventListener('click', () => {
 
 const SYSTEM_DNS_POLL_INTERVAL_MS = 2000;
 const SYSTEM_DNS_POLL_MAX_ATTEMPTS = 24;
+
+function connectionTestBusy() {
+  return fullTestLoading || dotLoading || proxySmokeLoading;
+}
 
 function renderHomeConnection() {
   const button = get('toggle-system-dns');
@@ -429,29 +536,51 @@ function renderHomeConnection() {
     unknown: 'Служба недоступна'
   };
   const active = systemDnsState === 'active';
+  const confirmed = active && systemDnsHealthy && !systemDnsOperationPending;
+  if (confirmed) {
+    homeFailure = '';
+    if (profileNotice.startsWith('Ошибка:')) profileNotice = '';
+  }
   const connecting = systemDnsState === 'starting';
   const recoveryNeeded = ['error', 'unknown'].includes(systemDnsState);
-  const busy = systemDnsLoading || systemDnsOperationPending ||
+  const busy = connectionTestBusy() || systemDnsLoading || systemDnsOperationPending ||
     ['restoring', 'checking'].includes(systemDnsState);
-  summary.textContent = labels[systemDnsState] || labels.unknown;
+  summary.textContent = active && !systemDnsHealthy ? 'DNS не отвечает' : labels[systemDnsState] || labels.unknown;
   button.textContent = systemDnsOperationPending
     ? (systemDnsPendingAction === 'Disable' ? 'Отключение…'
       : systemDnsPendingAction === 'Save' ? 'Сохранение…'
-      : systemDnsPendingAction === 'Upgrade' ? 'Обновление…' : 'Подключение…')
+      : systemDnsPendingAction === 'Upgrade' ? 'Обновление…'
+      : systemDnsPendingAction === 'Switch' ? 'Смена страны…' : 'Подключение…')
     : recoveryNeeded ? 'Восстановить DNS' : active || connecting ? 'Выключить' : 'Включить';
   button.disabled = busy;
-  button.setAttribute('aria-pressed', String(active));
-  home.classList.toggle('is-active', active);
+  button.setAttribute('aria-pressed', String(confirmed));
+  button.setAttribute('aria-label', button.textContent);
+  button.setAttribute('title', button.textContent);
+  home.classList.toggle('is-active', confirmed);
+  home.classList.toggle('is-pending', busy);
+  home.classList.toggle('unhealthy', active && !systemDnsHealthy);
   home.classList.toggle('is-error', recoveryNeeded);
   renderProfileState();
+  for (const region of document.querySelectorAll('[data-region]')) {
+    const selected = systemDnsConfigured && savedProfileRegion === region.dataset.region;
+    region.setAttribute('aria-pressed', String(selected));
+    region.classList.toggle('selected', selected);
+    const stored = savedRegions.includes(region.dataset.region);
+    region.classList.toggle('stored', stored);
+    region.setAttribute('aria-label', (region.dataset.region === 'de' ? 'Германия' : 'Финляндия') + (selected ? ', выбрана' : stored ? ', адрес сохранён' : ', добавить адрес'));
+    region.disabled = busy;
+  }
+  get('settings-back').disabled = systemDnsOperationPending || connectionTestBusy();
+  get('diagnostics-back').disabled = systemDnsOperationPending || connectionTestBusy();
   hint.textContent = systemDnsOperationPending
-    ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : '')
-    : recoveryNeeded || (systemDnsState === 'disabled' && systemDnsLastError)
-      ? (systemDnsLastError ? String(systemDnsLastError).slice(0, 160) : 'Откройте «Проверка»')
-      : (systemDnsState === 'not-installed' || systemDnsState === 'disabled') &&
-          !systemDnsConfigured && !get('dot-host').value.trim()
-        ? 'Адрес DNS — в настройках'
-        : '';
+    ? (systemDnsState === 'not-installed' ? 'Подтвердите установку Windows' : button.textContent)
+    : homeFailure || (systemDnsState === 'checking' ? 'Проверяю службу DNS…'
+      : active && !systemDnsHealthy ? (systemDnsLastError || 'DNS не отвечает. Откройте «Проверка».')
+      : recoveryNeeded || (systemDnsState === 'disabled' && systemDnsLastError)
+        ? (systemDnsLastError ? String(systemDnsLastError).slice(0, 160) : 'Откройте «Проверка»')
+        : (systemDnsState === 'not-installed' || systemDnsState === 'disabled') &&
+            !systemDnsConfigured && !get('dot-host').value.trim()
+          ? 'Укажите персональный DNS в настройках' : '');
 }
 
 async function refreshSystemDns() {
@@ -470,7 +599,11 @@ async function refreshSystemDns() {
     if (!current()) return systemDnsState;
     const state = report.dns_state || 'unknown';
     systemDnsState = state;
+    systemDnsHealthy = report.probe?.ipv4?.ok === true && report.probe?.ipv6?.ok === true && !report.last_error;
     systemDnsConfigured = report.configured === true;
+    savedProfileRegion = systemDnsConfigured && ['de', 'fi'].includes(report.profile_region)
+      ? report.profile_region : null;
+    savedRegions = ['de', 'fi'].filter(region => region === savedProfileRegion || report.saved_regions?.includes(region));
     systemDnsLastError = report.last_error || null;
     const labels = {
       disabled: 'Выключен',
@@ -480,12 +613,13 @@ async function refreshSystemDns() {
       error: 'Ошибка',
       unknown: 'Неизвестно'
     };
-    get('system-dns-state').textContent = labels[state] || state;
-    get('system-dns-state').classList.toggle('good', state === 'active');
-    get('system-dns-state').classList.toggle('bad', state === 'error');
+    get('system-dns-state').textContent = state === 'active' && !systemDnsHealthy
+      ? 'DNS не отвечает' : labels[state] || state;
+    get('system-dns-state').classList.toggle('good', state === 'active' && systemDnsHealthy);
+    get('system-dns-state').classList.toggle('bad', state === 'error' || (state === 'active' && !systemDnsHealthy));
     // Only actionable errors occupy space; technical measurements live
     // in the Diagnostics tab instead of repeating under the profile field.
-    get('system-dns-message').textContent = report.last_error ||
+    get('system-dns-message').textContent = profileNotice || report.last_error ||
       ((state === 'disabled' || state === 'restoring' || state === 'error') &&
         report.recovery_state !== 'clear' ? 'Восстановление DNS не завершено' : '');
     renderHomeConnection();
@@ -502,14 +636,15 @@ async function refreshSystemDns() {
     return systemDnsState;
   } catch (error) {
     if (!current()) return systemDnsState;
+    systemDnsHealthy = false;
     systemDnsLastError = String(error);
     const uninstalled = String(error).includes('SERVICE_NOT_INSTALLED');
     systemDnsState = uninstalled ? 'not-installed' : 'unknown';
-    if (uninstalled) systemDnsConfigured = false;
+    if (uninstalled) { systemDnsConfigured = false; savedProfileRegion = null; savedRegions = []; }
     get('system-dns-state').textContent = uninstalled ? 'Не установлена' : 'Служба недоступна';
-    get('system-dns-message').textContent = uninstalled
+    get('system-dns-message').textContent = profileNotice || (uninstalled
       ? ''
-      : 'Служба: ' + String(error);
+      : 'Служба: ' + String(error));
     renderHomeConnection();
     return systemDnsState;
   }
@@ -522,7 +657,8 @@ async function watchSystemDnsAction(action, generation) {
     if (generation !== systemDnsPollGeneration) return;
     const state = await refreshSystemDns();
     if (generation !== systemDnsPollGeneration) return;
-    if (state === expected || state === 'error') {
+    if ((state === expected && (action !== 'Enable' || systemDnsHealthy)) ||
+        (state === 'error' && action !== 'Enable')) {
       systemDnsOperationPending = false;
       systemDnsPendingAction = null;
       renderHomeConnection();
@@ -530,19 +666,72 @@ async function watchSystemDnsAction(action, generation) {
     }
   }
   if (generation !== systemDnsPollGeneration) return;
+  await refreshSystemDns();
+  if (generation !== systemDnsPollGeneration) return;
   systemDnsOperationPending = false;
   systemDnsPendingAction = null;
-  await refreshSystemDns();
-  get('home-action-hint').textContent =
-    'Не удалось подтвердить изменение. Откройте «Проверка».';
+  if (systemDnsState === expected && (action !== 'Enable' || systemDnsHealthy)) {
+    homeFailure = '';
+  } else {
+    homeFailure = systemDnsLastError || 'Не удалось подтвердить изменение. Откройте «Проверка».';
+  }
+  renderHomeConnection();
+}
+
+// A switch is one serialized UI transaction. Never select a different
+// profile until the original adapter settings are confirmed restored.
+async function waitRegionState(expected, region, generation) {
+  for (let attempt = 0; attempt < SYSTEM_DNS_POLL_MAX_ATTEMPTS; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, SYSTEM_DNS_POLL_INTERVAL_MS));
+    if (generation !== systemDnsPollGeneration) throw Error('Операция отменена');
+    const state = await refreshSystemDns();
+    if (generation !== systemDnsPollGeneration) throw Error('Операция отменена');
+    if (state === expected && (!region || savedProfileRegion === region) &&
+        (expected !== 'active' || systemDnsHealthy)) return;
+  }
+  throw Error(systemDnsLastError || 'Служба не подтвердила состояние DNS');
+}
+
+async function switchSavedRegion(region) {
+  const reconnect = systemDnsState === 'active';
+  const generation = ++systemDnsPollGeneration;
+  systemDnsOperationPending = true;
+  systemDnsPendingAction = 'Switch';
+  profileNotice = '';
+  homeFailure = '';
+  renderHomeConnection();
+  try {
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Disable', host: null });
+      await waitRegionState('disabled', null, generation);
+    }
+    await invoke('launch_system_dns_action', { action: region === 'de' ? 'SelectGermany' : 'SelectFinland', host: null });
+    await waitRegionState('disabled', region, generation);
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Enable', host: null });
+      await waitRegionState('active', region, generation);
+    }
+  } catch (error) {
+    await refreshSystemDns();
+    homeFailure = 'Не удалось сменить страну: ' + String(error);
+    profileNotice = homeFailure;
+  } finally {
+    systemDnsOperationPending = false;
+    systemDnsPendingAction = null;
+    renderHomeConnection();
+    get('toggle-system-dns').focus();
+  }
 }
 
 async function requestSystemDns(action) {
-  if (systemDnsLoading || systemDnsOperationPending || typeof invoke !== 'function') return;
+  if (connectionTestBusy() || systemDnsLoading || systemDnsOperationPending || typeof invoke !== 'function') return;
+  homeFailure = '';
+  profileNotice = '';
   // Once configured, the normal power button reuses the protected profile.
   // A new hostname is installed only through the explicit Settings action.
   const host = null;
-  if (action === 'Enable' && !systemDnsConfigured) {
+  if (action === 'Enable' && (!systemDnsConfigured || profileEditing)) {
+    returnHomeAfterSave = true;
     openTab('settings');
     get('dot-host').focus();
     get('system-dns-message').textContent = 'Введите адрес DNS и нажмите «Сохранить». ';
@@ -562,65 +751,118 @@ async function requestSystemDns(action) {
     renderHomeConnection();
     void watchSystemDnsAction(action, generation);
   } catch (error) {
+    // Keep the command locked until the authenticated status is refreshed.
+    await refreshSystemDns();
+    if (generation !== systemDnsPollGeneration) return;
     systemDnsOperationPending = false;
     systemDnsPendingAction = null;
-    get('system-dns-message').textContent = 'Не удалось управлять DNS: ' + String(error);
     systemDnsLoading = false;
-    await refreshSystemDns();
-    get('home-action-hint').textContent = 'Ошибка: ' + String(error);
+    homeFailure = 'Ошибка: ' + String(error);
+    renderHomeConnection();
+    profileNotice = homeFailure;
+    get('system-dns-message').textContent = profileNotice;
+    if (String(error).includes('CONTROL_PIPE_UNAVAILABLE')) {
+      homeFailure = 'Служба управления DNS недоступна. Настройки → Службы и восстановление.';
+      renderHomeConnection();
+    }
   }
 }
 
 get('apply-new-dot').addEventListener('click', async () => {
-  const host = get('dot-host').value.trim();
+  const host = get('dot-host').value.trim().toLowerCase().replace(/\.$/, '');
   if (!host) {
-    get('system-dns-message').textContent = 'Введите адрес DNS.';
+    get('dot-host').setAttribute('aria-invalid', 'true');
+    profileNotice = 'Введите адрес DNS.';
+    get('system-dns-message').textContent = profileNotice;
     get('dot-host').focus();
     return;
   }
-  if (systemDnsOperationPending || systemDnsLoading) return;
-  if (!['disabled', 'not-installed'].includes(systemDnsState)) {
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
+  const reconnect = systemDnsState === 'active' && requestedRegion !== null &&
+    requestedRegion !== savedProfileRegion;
+  if (!reconnect && !['disabled', 'not-installed'].includes(systemDnsState)) {
     get('system-dns-message').textContent = 'Сначала выключите DNS на главной.';
     return;
   }
+  if (requestedRegion && personalRegion(host) !== requestedRegion) {
+    get('dot-host').setAttribute('aria-invalid', 'true');
+    get('dot-host').focus();
+    profileNotice = requestedRegion === 'de'
+      ? 'Для Германии нужен выданный адрес вида ключ.dns.mnebyvpn.site.'
+      : 'Для Финляндии нужен отдельно выданный адрес вида ключ.fi.mnebyvpn.site.';
+    get('system-dns-message').textContent = profileNotice;
+    return;
+  }
+  profileNotice = '';
   const button = get('apply-new-dot');
   button.disabled = true;
   get('dot-host').disabled = true;
   systemDnsOperationPending = true;
   systemDnsPendingAction = 'Save';
-  ++systemDnsPollGeneration;
+  const generation = ++systemDnsPollGeneration;
   renderHomeConnection();
   try {
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Disable', host: null });
+      await waitRegionState('disabled', null, generation);
+    }
     const message = await invoke('launch_system_dns_action', { action: 'Save', host });
     await refreshSystemDns();
     // A protected IPC acknowledgement proves that the service stored the
     // profile. Its status publication can lag behind by one polling cycle.
     systemDnsConfigured = true;
+    savedProfileRegion = personalRegion(host);
+    if (savedProfileRegion && !savedRegions.includes(savedProfileRegion)) savedRegions.push(savedProfileRegion);
     profileEditing = false;
+    const goHome = returnHomeAfterSave || requestedRegion !== null;
+    requestedRegion = null;
+    returnHomeAfterSave = false;
+    homeFailure = '';
+    get('dot-help').textContent = 'Адрес DoT без https:// и порта';
     get('dot-host').value = '';
+    get('dot-host').removeAttribute('aria-invalid');
     dotInputRevision += 1;
     setTestStep('dot-status', 'dot-diag-state', 'Не проверено', 'pending');
     setTestStep('proxy-status', 'proxy-diag-state', 'Не проверено', 'pending');
     get('system-dns-message').textContent = message;
+    if (goHome) {
+      openTab('home');
+    }
+    if (reconnect) {
+      await waitRegionState('disabled', savedProfileRegion, generation);
+      const region = savedProfileRegion;
+      systemDnsPendingAction = 'Enable';
+      renderHomeConnection();
+      await invoke('launch_system_dns_action', { action: 'Enable', host: null });
+      await waitRegionState('active', region, generation);
+    }
   } catch (error) {
-    get('system-dns-message').textContent = 'Не удалось сохранить: ' + String(error);
+    profileNotice = 'Не удалось завершить настройку: ' + String(error);
+    if (!get('home').classList.contains('hidden')) homeFailure = profileNotice;
+    get('system-dns-message').textContent = profileNotice;
   } finally {
     systemDnsOperationPending = false;
     systemDnsPendingAction = null;
     button.disabled = false;
     get('dot-host').disabled = false;
     renderHomeConnection();
+    if (!document.getElementById('home').classList.contains('hidden')) get('toggle-system-dns').focus();
   }
 });
 
 get('upgrade-system-service').addEventListener('click', async () => {
-  if (systemDnsOperationPending || systemDnsLoading) return;
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
   const button = get('upgrade-system-service');
-  if (systemDnsState !== 'disabled') {
+  if (!['disabled', 'unknown', 'error'].includes(systemDnsState)) {
     get('upgrade-system-message').textContent =
       'Сначала выключите DNS и подтвердите восстановление настроек.';
     return;
   }
+  // An unavailable status pipe must not make safe maintenance unreachable.
+  // The elevated helper independently verifies the protected config, journal
+  // and effective adapter DNS before and after stopping the service.
+  profileNotice = '';
+  homeFailure = '';
   // Upgrade changes the privileged service executable. Serialize it with
   // DNS power, Save and Repair to avoid competing writes to the recovery journal.
   button.disabled = true;
@@ -631,8 +873,9 @@ get('upgrade-system-service').addEventListener('click', async () => {
   get('upgrade-system-message').textContent = 'Проверяю службу перед обновлением…';
   try {
     const message = await invoke('launch_system_dns_action', { action: 'Upgrade', host: null });
-    get('upgrade-system-message').textContent = message;
-    await refreshSystemDns();
+    const state = await refreshSystemDns();
+    get('upgrade-system-message').textContent = state === 'disabled'
+      ? message : 'Обновление запрошено, но безопасное состояние DNS ещё не подтверждено.';
   } catch (error) {
     get('upgrade-system-message').textContent = 'Обновление не выполнено: ' + String(error);
   } finally {
@@ -648,20 +891,23 @@ get('toggle-system-dns').addEventListener('click', () => {
   void requestSystemDns(recoveryNeeded ? 'Disable' : 'Enable');
 });
 get('restore-system-dns').addEventListener('click', async () => {
-  if (systemDnsOperationPending) return;
+  if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
   systemDnsOperationPending = true;
   systemDnsPendingAction = 'Disable';
+  profileNotice = '';
+  homeFailure = '';
   ++systemDnsPollGeneration;
   renderHomeConnection();
   try {
     await invoke('launch_system_dns_action', { action: 'Repair', host: null });
     const state = await refreshSystemDns();
-    get('system-dns-message').textContent = state === 'disabled'
+    profileNotice = state === 'disabled'
       ? 'DNS восстановлен'
       : 'Восстановление выполнено, но состояние основной службы не подтверждено.';
+    get('system-dns-message').textContent = profileNotice;
   } catch (error) {
-    get('system-dns-message').textContent =
-      'Восстановление не подтверждено: ' + String(error);
+    profileNotice = 'Восстановление не подтверждено: ' + String(error);
+    get('system-dns-message').textContent = profileNotice;
   } finally {
     systemDnsOperationPending = false;
     systemDnsPendingAction = null;
@@ -697,7 +943,7 @@ get('toggle-all-adapters').addEventListener('click', () => {
 get('preflight-dns').addEventListener('click', preflightDns);
 
 async function smokeProxy() {
-  if (proxySmokeLoading || dotLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const host = get('dot-host').value.trim();
   const revision = dotInputRevision;
   const button = get('check-proxy');
@@ -715,6 +961,7 @@ async function smokeProxy() {
     return;
   }
   proxySmokeLoading = true;
+  renderHomeConnection();
   button.disabled = true;
   result.classList.remove('good', 'bad');
   result.textContent = 'Запускаю временный UDP-порт и проверяю передачу через TLS…';
@@ -741,6 +988,7 @@ async function smokeProxy() {
     result.classList.add('bad');
   } finally {
     proxySmokeLoading = false;
+    renderHomeConnection();
     button.disabled = false;
   }
 }
@@ -763,9 +1011,10 @@ function setTestStep(id, diagnosticId, message, status) {
 // Use the saved profile in the LocalSystem service. No credential is
 // copied into the UI and no Windows DNS setting is changed by these tests.
 async function testSavedProfile(which = 'both') {
-  if (fullTestLoading || dotLoading || proxySmokeLoading || typeof invoke !== 'function') return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy() || typeof invoke !== 'function') return;
   const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
   fullTestLoading = true;
+  renderHomeConnection();
   buttons.forEach(button => { button.disabled = true; });
   try {
     if (which !== 'proxy') {
@@ -786,7 +1035,7 @@ async function testSavedProfile(which = 'both') {
           v4 && v6 ? 'good' : 'bad');
       }
     }
-    showTestHeading('Проверка завершена', 'DoT проверен через сохранённые IP; локальный DNS проверяется отдельно.');
+    showTestHeading(systemDnsState === 'active' ? 'Проверка завершена' : 'Адрес проверен — Smart DNS выключен', 'DoT проверен через сохранённые IP. Для включения вернитесь на главную и нажмите центральную кнопку.');
   } catch (error) {
     if (which === 'proxy') {
       setTestStep('proxy-status', 'proxy-diag-state', String(error), 'bad');
@@ -796,16 +1045,22 @@ async function testSavedProfile(which = 'both') {
     showTestHeading('Не удалось проверить соединение', 'Подробности указаны ниже.');
   } finally {
     fullTestLoading = false;
+    renderHomeConnection();
     buttons.forEach(button => { button.disabled = false; });
   }
 }
 
 async function runAllTests() {
-  if (fullTestLoading || dotLoading || proxySmokeLoading) return;
+  if (systemDnsOperationPending || systemDnsLoading || connectionTestBusy()) return;
   const input = get('dot-host');
   const host = input.value.trim();
   if (systemDnsConfigured && !profileEditing) {
     return testSavedProfile();
+  }
+  if (host && requestedRegion && personalRegion(host.toLowerCase().replace(/\.$/, '')) !== requestedRegion) {
+    showTestHeading('Адрес другой страны', 'Вставьте персональный DNS именно выбранной страны.');
+    input.focus();
+    return;
   }
   if (!host) {
     input.setAttribute('aria-invalid', 'true');
@@ -820,6 +1075,7 @@ async function runAllTests() {
   const revision = dotInputRevision;
   const buttons = [get('run-all-tests'), get('check-dot'), get('check-proxy')];
   fullTestLoading = true;
+  renderHomeConnection();
   buttons.forEach(button => { button.disabled = true; });
   let phase = 'dot';
   setTestStep('dot-status', 'dot-diag-state', 'Проверяю сертификат TLS и DNS-ответы…', 'pending');
@@ -848,7 +1104,7 @@ async function runAllTests() {
     }
     setTestStep('proxy-status', 'proxy-diag-state',
       'UDP → DoT подтверждён · ' + proxy.elapsed_ms + ' мс · прокси закрыт', 'good');
-    showTestHeading('Проверки пройдены', 'DoT и UDP-прокси отвечают. Текущее состояние системного DNS показано на главной.');
+    showTestHeading('Адрес проверен — Smart DNS ещё не включён', 'DoT и UDP-прокси отвечают. Текущее состояние системного DNS показано на главной.');
   } catch (error) {
     if (revision !== dotInputRevision) return;
     if (phase === 'dot') {
@@ -861,6 +1117,7 @@ async function runAllTests() {
     }
   } finally {
     fullTestLoading = false;
+    renderHomeConnection();
     buttons.forEach(button => { button.disabled = false; });
   }
 }
@@ -875,6 +1132,8 @@ get('dot-host').addEventListener('keydown', (event) => {
   }
 });
 get('dot-host').addEventListener('input', () => {
+  profileNotice = '';
+  get('system-dns-message').textContent = '';
   dotInputRevision += 1;
   get('dot-host').removeAttribute('aria-invalid');
   showTestHeading('Проверка нового DNS-адреса', 'Проверьте новый адрес перед включением на главной.');

@@ -1,6 +1,7 @@
 // Dependency-free check of frontend IDs, commands and main test.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { Script } from 'node:vm';
 const base = new URL('./', import.meta.url);
 const html = readFileSync(new URL('index.html', base), 'utf8');
 const js = readFileSync(new URL('app.js', base), 'utf8');
@@ -17,7 +18,7 @@ const home = html.split('<section id="home" class="view home-view">')[1]?.split(
 const settings = html.split('<section id="settings" class="view hidden">')[1];
 assert.ok(home, 'Missing home dashboard');
 assert.ok(settings, 'Missing Settings');
-assert.equal((home.match(/<button\b/g) || []).length, 1, 'Home must have exactly one control button');
+assert.equal((home.match(/<button\b/g) || []).length, 3, 'Home must have one power button and two country setup shortcuts');
 assert.ok(home.includes('id="toggle-system-dns"'), 'Missing one-button DNS control');
 assert.ok(!home.includes('Тестовый режим'), 'Home must not pretend to be a test screen');
 assert.ok(!home.includes('run-all-tests'), 'Connection tests belong in Settings');
@@ -47,7 +48,7 @@ assert.ok(html.includes('>Сохранить</button>'), 'Settings Save affordan
 assert.ok(html.includes('id="profile-saved"') && html.includes('id="edit-profile"'),
   'Configured profile must have a concise edit affordance');
 assert.ok(js.includes("action: 'Save', host"), 'Save must use a non-activating IPC command');
-assert.ok(js.includes("if (action === 'Enable' && !systemDnsConfigured)"),
+assert.ok(js.includes("if (action === 'Enable' && (!systemDnsConfigured || profileEditing))"),
   'Home must require a saved profile before enabling');
 assert.ok(!js.includes('Сохранить и включить'), 'Obsolete first-run instruction');
 assert.ok(js.includes("const state = await refreshSystemDns();"),
@@ -70,3 +71,30 @@ assert.ok(js.includes("const recoveryNeeded = ['active', 'starting', 'error', 'u
 assert.ok(js.includes("recoveryNeeded ? 'Disable' : 'Enable'"), 'Recovery button must send Disable');
 assert.ok(js.includes("'Восстановить DNS'"), 'One-button recovery label missing');
 console.log('UI contract OK: ' + ids.length + ' DOM IDs; single control on main page');
+
+assert.ok(html.includes('id="menu-drawer"') && html.includes('id="menu-button"'), 'Settings must be behind a left menu');
+assert.ok(css.includes('left:50%;top:50%'), 'Power button must be centered');
+assert.ok(js.includes("active && systemDnsHealthy && !systemDnsOperationPending"), 'No glow before confirmed service health');
+const animation = readFileSync(new URL('design.js', base), 'utf8');
+assert.ok(animation.includes("document.visibilityState==='visible'") && animation.includes('cancelAnimationFrame'), 'Stop animation while hidden');
+const artwork = readFileSync(new URL('world.webp', base));
+assert.equal(artwork.toString('ascii', 0, 4), 'RIFF');
+assert.equal(artwork.toString('ascii', 8, 12), 'WEBP');
+assert.ok(artwork.length > 10000, 'Original website artwork missing');
+assert.ok(!css.includes('world.jpg'), 'Never use the old screenshot as artwork');
+assert.ok(css.includes(".power-toggle::before{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)"), 'Power glyph must also be centered');
+
+new Script(animation, { filename: 'design.js' });
+
+assert.ok(js.includes('function personalRegion(host)'), 'Region mapping must be explicit and use the issuer contract');
+
+assert.ok(js.includes('connectionTestBusy()'), 'Serialize DNS commands with diagnostics');
+assert.ok(ipc.includes('Retry only before any opcode is sent'), 'Retry only pre-dispatch IPC connection failures');
+
+assert.ok(ipc.includes('Control response receipt'), 'Do not disconnect before the reply can be consumed');
+assert.ok(css.includes('--power-size:clamp(96px,min(35.6vw,27vh),164px)'), 'Power and error area must fit short windows');
+
+assert.ok(html.includes('id="settings-back"') && html.includes('id="diagnostics-back"'), 'Settings and diagnostics need a direct path back');
+assert.ok(js.includes('savedProfileRegion') && js.includes('setMenuBackgroundInert'), 'Country selection and keyboard focus must reflect actual state');
+
+assert.ok(js.includes('waitRegionState') && js.includes('switchSavedRegion'), 'Switch only after confirmed restoration');

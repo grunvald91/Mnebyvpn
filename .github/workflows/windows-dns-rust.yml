@@ -39,6 +39,26 @@ jobs:
           node apps/windows-dns/ui/contract.test.mjs
           node apps/windows-dns/ui/flow.test.mjs
 
+      - name: Browser UX and responsive layout smoke (mock IPC)
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'mneby-ui-playwright'
+          npm install --prefix $prefix --no-audit --no-fund --ignore-scripts playwright@1.58.2
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright installation failed' }
+          $env:NODE_PATH = Join-Path $prefix 'node_modules'
+          $env:MNEBY_UI_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'mneby-ui-screenshots'
+          node apps/windows-dns/tests/browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Browser UX smoke failed' }
+
+      - name: Save browser UX screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dns-ux-screenshots
+          path: ${{ runner.temp }}/mneby-ui-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Read-only Windows network compatibility smoke
         shell: powershell
         run: |
@@ -104,14 +124,24 @@ jobs:
         run: cargo build --release --manifest-path apps/windows-dns/src-tauri/Cargo.toml
 
       - name: Smoke test automatic SCM service and authenticated IPC on disposable runner
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/windows-dns-rust-tray'
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/feature/windows-dns-rust-tray') ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.head_ref == 'feat/windows-dns-approved-design' &&
+           github.base_ref == 'feature/windows-dns-rust-tray')
         shell: pwsh
         run: ./apps/windows-dns/setup/smoke-runner.ps1
 
       # Run privileged mutation and exact rollback BEFORE shipping any artifact.
       # The disposable runner must restore DNS even when the apply check fails.
       - name: Native SetInterfaceDnsSettings apply and restore smoke test
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/windows-dns-rust-tray'
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/feature/windows-dns-rust-tray') ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.head_ref == 'feat/windows-dns-approved-design' &&
+           github.base_ref == 'feature/windows-dns-rust-tray')
         run: cargo run --release --manifest-path apps/windows-dns/network/Cargo.toml --example dns_mutation_smoke
 
       - name: Verify portable EXEs do not depend on VC++ redistributable

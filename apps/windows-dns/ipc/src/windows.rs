@@ -333,6 +333,8 @@ pub enum ControlRequest {
     ConfigureAndEnable(String),
     ConfigureOnly(String),
     ProbeSaved,
+    SelectGermany,
+    SelectFinland,
     EmergencyRestore,
 }
 impl ControlRequest {
@@ -343,6 +345,8 @@ impl ControlRequest {
             Self::ConfigureAndEnable(_) => CONTROL_CONFIGURE_AND_ENABLE,
             Self::ConfigureOnly(_) => CONTROL_CONFIGURE_ONLY,
             Self::ProbeSaved => 0x35,
+            Self::SelectGermany => 0x36,
+            Self::SelectFinland => 0x37,
             Self::EmergencyRestore => 0x33,
         }
     }
@@ -352,6 +356,8 @@ impl ControlRequest {
             0x30 => Some(Self::Disable),
             0x33 => Some(Self::EmergencyRestore),
             0x35 => Some(Self::ProbeSaved),
+            0x36 => Some(Self::SelectGermany),
+            0x37 => Some(Self::SelectFinland),
             _ => None,
         }
     }
@@ -377,15 +383,28 @@ fn send_request(
     expected_service: &str,
     request: ControlRequest,
 ) -> Result<(), String> {
+    // Retry only before any opcode is sent. A busy pipe or a race between
+    // WaitNamedPipe and opening it must not cause a spurious failure.
     let pipe_name = wide(pipe_address);
-    if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } == 0 {
-        return Err("CONTROL_PIPE_UNAVAILABLE".to_owned());
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe_address)
-        .map_err(|_| "CONTROL_PIPE_UNAVAILABLE".to_owned())?;
+    let mut file = {
+        let mut connected = None;
+        for attempt in 0..8 {
+            if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } != 0 {
+                if let Ok(candidate) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(pipe_address)
+                {
+                    connected = Some(candidate);
+                    break;
+                }
+            }
+            if attempt < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+        connected.ok_or_else(|| "CONTROL_PIPE_UNAVAILABLE".to_owned())?
+    };
     validate_server_is_registered_service(file.as_raw_handle().cast(), expected_service)?;
     file.write_all(&[request.byte()])
         .map_err(|_| "Не удалось отправить команду службе DNS".to_owned())?;
@@ -480,9 +499,24 @@ fn serve_control_client(
     } else {
         CONTROL_REJECT
     };
-    bounded_io(pipe, "Control response", |overlapped, count| unsafe {
+    let sent = bounded_io(pipe, "Control response", |overlapped, count| unsafe {
         WriteFile(pipe, (&byte as *const u8).cast(), 1, count, overlapped)
     })?;
+    if sent != 1 {
+        return Err("Incomplete DNS control response".to_owned());
+    }
+    // DisconnectNamedPipe discards unread data. Give the client time to
+    // consume the response and close its handle before reusing this instance.
+    // The existing client already closes after reading the byte. No protocol
+    // change, unbounded flush or additional privilege is needed.
+    let mut receipt = 0u8;
+    let _ = bounded_io(
+        pipe,
+        "Control response receipt",
+        |overlapped, count| unsafe {
+            ReadFile(pipe, (&mut receipt as *mut u8).cast(), 1, count, overlapped)
+        },
+    );
     Ok(())
 }
 
@@ -562,6 +596,14 @@ mod control_tests {
         );
         assert_eq!(ControlRequest::from_byte(0x21), None);
         assert_eq!(ControlRequest::from_byte(0xff), None);
+        assert_eq!(
+            ControlRequest::from_byte(0x36),
+            Some(ControlRequest::SelectGermany)
+        );
+        assert_eq!(
+            ControlRequest::from_byte(0x37),
+            Some(ControlRequest::SelectFinland)
+        );
         assert_eq!(
             ControlRequest::from_byte(0x33),
             Some(ControlRequest::EmergencyRestore)
