@@ -22,10 +22,12 @@ const reality=(fp:string)=>'vless://'+userId+'@'+host+':2053?'+
 
 test('MNEBYVPN is the only subscription brand across country labels',()=>{
   assert.equal(VPN_BRAND,'MNEBYVPN');
-  for(const name of ['Германия','Финляндия','Нидерланды']){
-    assert.equal(vpnCountryLabel(name),'MNEBYVPN '+name);
-    assert.ok(!vpnCountryLabel(name).startsWith('мне VPN '));
+  for(const [name,code,flag] of [['Германия','DE','🇩🇪'],['Финляндия','FI','🇫🇮'],
+    ['Нидерланды','NL','🇳🇱'],['Казахстан','KZ','🇰🇿']]){
+    assert.equal(vpnCountryLabel(name,code),flag+' MNEBYVPN '+name);
   }
+  assert.throws(()=>vpnCountryLabel('Unknown','ZZ'));
+  assert.throws(()=>vpnCountryLabel('Unknown','de'));
   const expiry=new Date('2026-12-20T19:25:00.000Z');
   const headers=incySubscriptionHeaders(expiry);
   assert.equal(Buffer.from(headers['profile-title']!.slice(7),'base64').toString('utf8'),
@@ -51,7 +53,7 @@ test('three-transport and old two-transport worker outputs advertise only German
     assert.equal(actual.port,'8443');
     assert.equal(actual.search,original.search);
     assert.equal(decodeURIComponent(actual.hash.slice(1)),
-      'MNEBYVPN Германия');
+      '🇩🇪 MNEBYVPN Германия');
   }
 });
 test('reject publishing an absent or duplicated WebSocket transport',()=>{
@@ -61,16 +63,19 @@ test('reject publishing an absent or duplicated WebSocket transport',()=>{
 });
 test('signed DE Reality registry URLs are not advertised; other countries remain',()=>{
   const de='vless://'+userId+'@de.nodes.example.net:2053?security=reality&'+
-    'type=tcp#'+encodeURIComponent('MNEBYVPN Германия');
+    'type=tcp#'+encodeURIComponent('🇩🇪 MNEBYVPN Германия');
   const nl='vless://'+userId+'@nl.nodes.example.net:2053?security=reality&'+
-    'type=tcp#'+encodeURIComponent('MNEBYVPN Нидерланды');
+    'type=tcp#'+encodeURIComponent('🇳🇱 MNEBYVPN Нидерланды');
   assert.equal(keepSupportedAdditionalTransport(de),false);
-  const legacyDe=de.replace(encodeURIComponent('MNEBYVPN Германия'),
+  const legacyDe=de.replace(encodeURIComponent('🇩🇪 MNEBYVPN Германия'),
     encodeURIComponent('🇩🇪 MNEBYVPN · Германия · de-node-02 · REALITY'));
   assert.equal(keepSupportedAdditionalTransport(legacyDe),false);
-  const legacyRussian=de.replace(encodeURIComponent('MNEBYVPN Германия'),
+  const legacyRussian=de.replace(encodeURIComponent('🇩🇪 MNEBYVPN Германия'),
     encodeURIComponent('мне VPN Германия'));
   assert.equal(keepSupportedAdditionalTransport(legacyRussian),false);
+  const legacyUnflagged=de.replace(encodeURIComponent('🇩🇪 MNEBYVPN Германия'),
+    encodeURIComponent('MNEBYVPN Германия'));
+  assert.equal(keepSupportedAdditionalTransport(legacyUnflagged),false);
   assert.equal(keepSupportedAdditionalTransport(nl),true);
   assert.equal(keepSupportedAdditionalTransport(ws),true);
 });
@@ -156,7 +161,7 @@ test('expired Karing navigation remains unchanged while INCY uses Site and Chann
 });
 
 test('INCY body fallback shows website and renewal while preserving signed node lines',()=>{
-  const verified=[ws,'amneziawg://YWJjZA#'+encodeURIComponent('MNEBYVPN Финляндия')].join('\n');
+  const verified=[ws,'amneziawg://YWJjZA#'+encodeURIComponent('🇫🇮 MNEBYVPN Финляндия')].join('\n');
   const encoded=incyEncodeActiveSubscription(verified,'incy');
   const lines=Buffer.from(encoded.trim(),'base64').toString('utf8').trim().split('\n');
   assert.equal(lines[0],'#profile-title: MNEBYVPN');
@@ -224,14 +229,14 @@ test('germanTransportsWithReality includes single Chrome 2053 REALITY entry alon
   assert.equal(out.length,2);
   const first=new URL(out[0]!);
   assert.equal(first.port,'8443');
-  assert.equal(decodeURIComponent(first.hash.slice(1)),'MNEBYVPN Германия');
+  assert.equal(decodeURIComponent(first.hash.slice(1)),'🇩🇪 MNEBYVPN Германия');
   const second=new URL(out[1]!);
   assert.equal(second.port,'2053');
   assert.equal(second.hostname,'cdn.servgo.ru');
   assert.equal(second.searchParams.get('security'),'reality');
   assert.equal(second.searchParams.get('flow'),'xtls-rprx-vision');
   assert.equal(second.searchParams.get('fp'),'chrome');
-  assert.equal(decodeURIComponent(second.hash.slice(1)),'MNEBYVPN Германия REALITY');
+  assert.equal(decodeURIComponent(second.hash.slice(1)),'🇩🇪 MNEBYVPN Германия REALITY');
   assert.equal(germanTransportsWithReality(ws).split('\n').length,1);
   assert.throws(()=>germanTransportsWithReality(reality('chrome')));
   assert.throws(()=>germanTransportsWithReality([reality('chrome'),reality('chrome'),ws].join('\n')));
@@ -248,7 +253,7 @@ test('germanTransportsWithXhttp advertises 443 HTTP/2 XHTTP alongside 8443 WS',(
     assert.equal(out.length,2);
     const first=new URL(out[0]!);
     assert.equal(first.port,'8443');
-    assert.equal(decodeURIComponent(first.hash.slice(1)),'MNEBYVPN Германия');
+    assert.equal(decodeURIComponent(first.hash.slice(1)),'🇩🇪 MNEBYVPN Германия');
     const second=new URL(out[1]!);
     assert.equal(second.protocol,'vless:');
     assert.equal(second.username,userId);
@@ -273,7 +278,7 @@ test('germanTransportsWithXhttp advertises 443 HTTP/2 XHTTP alongside 8443 WS',(
         hKeepAlivePeriod:30,
       },
     });
-    assert.equal(decodeURIComponent(second.hash.slice(1)),'MNEBYVPN Германия XHTTP');
+    assert.equal(decodeURIComponent(second.hash.slice(1)),'🇩🇪 MNEBYVPN Германия XHTTP');
   }
   assert.throws(()=>germanTransportsWithXhttp(reality('chrome')));
 

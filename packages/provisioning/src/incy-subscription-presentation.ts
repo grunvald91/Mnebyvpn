@@ -11,8 +11,12 @@ export const INCY_BOT_URL='https://t.me/MNEBYVPN_bot';
 export const INCY_SUPPORT_URL='https://t.me/MNEBYVPN_bot?start=support';
 
 /** Customer-facing country label; transport remains in connection fields. */
-export function vpnCountryLabel(countryNameRu:string):string{
-  return VPN_BRAND+' '+countryNameRu;
+export function vpnCountryLabel(countryNameRu:string,countryCode:string):string{
+  if(!/^[A-Z]{2}$/.test(countryCode)||countryCode==='ZZ')
+    throw Error('Invalid VPN country code');
+  const flag=[...countryCode].map(letter=>String.fromCodePoint(
+    0x1f1e6+letter.charCodeAt(0)-65)).join('');
+  return flag+' '+VPN_BRAND+' '+countryNameRu;
 }
 
 /** The upstream bridge is validated separately (including its WS auth).
@@ -29,7 +33,7 @@ export function germanWebSocketOnly(validatedNodeProfile:string):string{
   });
   if(ws.length!==1)throw Error('Expected one verified German WS transport');
   const uri=new URL(ws[0]!);
-  uri.hash=encodeURIComponent(vpnCountryLabel('Германия'));
+  uri.hash=encodeURIComponent(vpnCountryLabel('Германия','DE'));
   return uri.toString();
 }
 
@@ -51,7 +55,7 @@ export function germanTransportsWithReality(validatedNodeProfile:string):string{
     throw Error('Expected at most one verified German REALITY chrome transport');
   if(reality.length===1){
     const uri=new URL(reality[0]!);
-    uri.hash=encodeURIComponent(vpnCountryLabel('Германия')+' REALITY');
+    uri.hash=encodeURIComponent(vpnCountryLabel('Германия','DE')+' REALITY');
     return [wsLine,uri.toString()].join('\n');
   }
   return wsLine;
@@ -77,7 +81,7 @@ export function germanTransportsWithXhttp(validatedNodeProfile:string):string{
     fp:'chrome',path:'/mnebyvpn-vpn/xhttp',mode:'stream-one',extra,
   });
   const xhttpLine='vless://'+wsUri.username+'@cdn.servgo.ru:443?'+query+
-    '#'+encodeURIComponent(vpnCountryLabel('Германия')+' XHTTP');
+    '#'+encodeURIComponent(vpnCountryLabel('Германия','DE')+' XHTTP');
   return [wsLine,xhttpLine].join('\n');
 }
 
@@ -91,7 +95,8 @@ export function keepSupportedAdditionalTransport(link:string):boolean{
   const label=decodeURIComponent(uri.hash.slice(1));
   return !(uri.protocol==='vless:' &&
     uri.searchParams.get('security')==='reality' &&
-    (label===vpnCountryLabel('Германия') ||
+    (label===vpnCountryLabel('Германия','DE') ||
+     label===VPN_BRAND+' Германия' ||
      label==='мне VPN Германия' || // Legacy label must remain blocked.
      label.startsWith('🇩🇪 MNEBYVPN')));
 }
