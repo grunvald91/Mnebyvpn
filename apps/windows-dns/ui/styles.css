@@ -248,3 +248,6 @@ body{background:#070a18;min-width:320px}
 #settings .section-heading h1,#diagnostics .section-heading h1{margin:0}
 .menu-drawer .tab,.hamburger{min-height:44px}
 @media(forced-colors:active){.region-button.selected,.home-dashboard.is-active .power-toggle{border:4px double Highlight}.power-toggle::before{forced-color-adjust:none;background:ButtonText}.home-dashboard.is-active .power-toggle::after{border-color:Highlight}}
+
+.region-button.stored:not(.selected){border-color:#526b85}
+.region-button.stored:not(.selected)::after{content:'✓';font-size:11px;color:#95cbbd}

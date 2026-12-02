@@ -714,9 +714,10 @@ impl ProtectedJournal {
             }
         }
         let profile = self.read_profile_file(name)?;
-        if profile.as_ref().is_some_and(|config| {
-            config.enabled || config.region() != Some(region)
-        }) {
+        if profile
+            .as_ref()
+            .is_some_and(|config| config.enabled || config.region() != Some(region))
+        {
             return Err("Invalid stored regional DNS profile".into());
         }
         Ok(profile)

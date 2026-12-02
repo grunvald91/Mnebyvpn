@@ -88,6 +88,12 @@ const invoke = async (command, args = {}) => {
     if (args.action === 'Save') {
       status.configured = true;
       status.profile_region = args.host.endsWith('.dns.mnebyvpn.site') ? 'de' : args.host.endsWith('.fi.mnebyvpn.site') ? 'fi' : null;
+      status.saved_regions = [...new Set([...(status.saved_regions || []), status.profile_region].filter(Boolean))];
+    }
+    if (args.action === 'SelectGermany' || args.action === 'SelectFinland') {
+      assert.equal(status.dns_state, 'disabled');
+      status.profile_region = args.action === 'SelectGermany' ? 'de' : 'fi';
+      assert.ok(status.saved_regions.includes(status.profile_region));
     }
     if (args.action === 'Enable') status.dns_state = 'active';
     if (args.action === 'Disable' || args.action === 'Repair') status.dns_state = 'disabled';
@@ -282,6 +288,21 @@ await elements['apply-new-dot'].click();
 await flush();
 assert.equal(actions.at(-1).action, 'Save');
 assert.equal(actions.at(-1).host, 'abcdefghijkl.fi.mnebyvpn.site');
+assert.equal(status.dns_state, 'disabled');
+assert.deepEqual(status.saved_regions, ['de', 'fi']);
+const beforeSwitch = actions.length;
+await regionButtons[0].click();
+assert.equal(status.profile_region, 'de');
+assert.deepEqual(actions.slice(beforeSwitch).map(x => x.action), ['SelectGermany']);
+await elements['toggle-system-dns'].click();
+await flush();
+const beforeActiveSwitch = actions.length;
+await regionButtons[1].click();
+assert.deepEqual(actions.slice(beforeActiveSwitch).map(x => x.action), ['Disable','SelectFinland','Enable']);
+assert.equal(status.profile_region, 'fi');
+assert.equal(status.dns_state, 'active');
+await elements['toggle-system-dns'].click();
+await flush();
 assert.equal(status.dns_state, 'disabled');
 
 // A long-running service upgrade must lock the main power action.

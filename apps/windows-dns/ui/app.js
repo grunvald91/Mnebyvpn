@@ -14,6 +14,7 @@ let dotInputRevision = 0;
 let fullTestLoading = false;
 let requestedRegion = null;
 let savedProfileRegion = null;
+let savedRegions = [];
 let homeFailure = '';
 let profileNotice = '';
 let returnHomeAfterSave = false;
@@ -81,16 +82,20 @@ document.addEventListener('keydown', event => {
   }
 });
 for (const button of document.querySelectorAll('[data-region]')) {
-  button.addEventListener('click', () => {
+  button.addEventListener('click', async () => {
     if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
     if (systemDnsConfigured && savedProfileRegion === button.dataset.region && !profileEditing) {
       get('toggle-system-dns').focus();
       return;
     }
     homeFailure = '';
-    if (!['disabled', 'not-installed'].includes(systemDnsState)) {
-      homeFailure = 'Выключите Smart DNS перед сменой страны.';
-      get('home-action-hint').textContent = homeFailure;
+    if (!['active', 'disabled', 'not-installed'].includes(systemDnsState)) {
+      homeFailure = 'Сначала восстановите DNS центральной кнопкой.';
+      renderHomeConnection();
+      return;
+    }
+    if (savedRegions.includes(button.dataset.region)) {
+      await switchSavedRegion(button.dataset.region);
       return;
     }
     profileNotice = '';
@@ -100,7 +105,7 @@ for (const button of document.querySelectorAll('[data-region]')) {
     openTab('settings');
     renderProfileState();
     const label = requestedRegion === 'de' ? 'Германии' : 'Финляндии';
-    get('dot-help').textContent = 'Вставьте персональный DNS ' + label + ' из подписки. Сохраните, затем нажмите центральную кнопку.';
+    get('dot-help').textContent = 'Вставьте персональный DNS ' + label + ' из подписки. Адрес понадобится только один раз.';
     get('dot-host').focus();
   });
 }
@@ -544,7 +549,8 @@ function renderHomeConnection() {
   button.textContent = systemDnsOperationPending
     ? (systemDnsPendingAction === 'Disable' ? 'Отключение…'
       : systemDnsPendingAction === 'Save' ? 'Сохранение…'
-      : systemDnsPendingAction === 'Upgrade' ? 'Обновление…' : 'Подключение…')
+      : systemDnsPendingAction === 'Upgrade' ? 'Обновление…'
+      : systemDnsPendingAction === 'Switch' ? 'Смена страны…' : 'Подключение…')
     : recoveryNeeded ? 'Восстановить DNS' : active || connecting ? 'Выключить' : 'Включить';
   button.disabled = busy;
   button.setAttribute('aria-pressed', String(confirmed));
@@ -559,6 +565,9 @@ function renderHomeConnection() {
     const selected = systemDnsConfigured && savedProfileRegion === region.dataset.region;
     region.setAttribute('aria-pressed', String(selected));
     region.classList.toggle('selected', selected);
+    const stored = savedRegions.includes(region.dataset.region);
+    region.classList.toggle('stored', stored);
+    region.setAttribute('aria-label', (region.dataset.region === 'de' ? 'Германия' : 'Финляндия') + (selected ? ', выбрана' : stored ? ', адрес сохранён' : ', добавить адрес'));
     region.disabled = busy;
   }
   get('settings-back').disabled = systemDnsOperationPending || connectionTestBusy();
@@ -594,6 +603,7 @@ async function refreshSystemDns() {
     systemDnsConfigured = report.configured === true;
     savedProfileRegion = systemDnsConfigured && ['de', 'fi'].includes(report.profile_region)
       ? report.profile_region : null;
+    savedRegions = ['de', 'fi'].filter(region => region === savedProfileRegion || report.saved_regions?.includes(region));
     systemDnsLastError = report.last_error || null;
     const labels = {
       disabled: 'Выключен',
@@ -630,7 +640,7 @@ async function refreshSystemDns() {
     systemDnsLastError = String(error);
     const uninstalled = String(error).includes('SERVICE_NOT_INSTALLED');
     systemDnsState = uninstalled ? 'not-installed' : 'unknown';
-    if (uninstalled) { systemDnsConfigured = false; savedProfileRegion = null; }
+    if (uninstalled) { systemDnsConfigured = false; savedProfileRegion = null; savedRegions = []; }
     get('system-dns-state').textContent = uninstalled ? 'Не установлена' : 'Служба недоступна';
     get('system-dns-message').textContent = profileNotice || (uninstalled
       ? ''
@@ -666,6 +676,51 @@ async function watchSystemDnsAction(action, generation) {
     homeFailure = systemDnsLastError || 'Не удалось подтвердить изменение. Откройте «Проверка».';
   }
   renderHomeConnection();
+}
+
+// A switch is one serialized UI transaction. Never select a different
+// profile until the original adapter settings are confirmed restored.
+async function waitRegionState(expected, region, generation) {
+  for (let attempt = 0; attempt < SYSTEM_DNS_POLL_MAX_ATTEMPTS; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, SYSTEM_DNS_POLL_INTERVAL_MS));
+    if (generation !== systemDnsPollGeneration) throw Error('Операция отменена');
+    const state = await refreshSystemDns();
+    if (generation !== systemDnsPollGeneration) throw Error('Операция отменена');
+    if (state === expected && (!region || savedProfileRegion === region) &&
+        (expected !== 'active' || systemDnsHealthy)) return;
+  }
+  throw Error(systemDnsLastError || 'Служба не подтвердила состояние DNS');
+}
+
+async function switchSavedRegion(region) {
+  const reconnect = systemDnsState === 'active';
+  const generation = ++systemDnsPollGeneration;
+  systemDnsOperationPending = true;
+  systemDnsPendingAction = 'Switch';
+  profileNotice = '';
+  homeFailure = '';
+  renderHomeConnection();
+  try {
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Disable', host: null });
+      await waitRegionState('disabled', null, generation);
+    }
+    await invoke('launch_system_dns_action', { action: region === 'de' ? 'SelectGermany' : 'SelectFinland', host: null });
+    await waitRegionState('disabled', region, generation);
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Enable', host: null });
+      await waitRegionState('active', region, generation);
+    }
+  } catch (error) {
+    await refreshSystemDns();
+    homeFailure = 'Не удалось сменить страну: ' + String(error);
+    profileNotice = homeFailure;
+  } finally {
+    systemDnsOperationPending = false;
+    systemDnsPendingAction = null;
+    renderHomeConnection();
+    get('toggle-system-dns').focus();
+  }
 }
 
 async function requestSystemDns(action) {
@@ -723,7 +778,9 @@ get('apply-new-dot').addEventListener('click', async () => {
     return;
   }
   if (connectionTestBusy() || systemDnsOperationPending || systemDnsLoading) return;
-  if (!['disabled', 'not-installed'].includes(systemDnsState)) {
+  const reconnect = systemDnsState === 'active' && requestedRegion !== null &&
+    requestedRegion !== savedProfileRegion;
+  if (!reconnect && !['disabled', 'not-installed'].includes(systemDnsState)) {
     get('system-dns-message').textContent = 'Сначала выключите DNS на главной.';
     return;
   }
@@ -742,15 +799,20 @@ get('apply-new-dot').addEventListener('click', async () => {
   get('dot-host').disabled = true;
   systemDnsOperationPending = true;
   systemDnsPendingAction = 'Save';
-  ++systemDnsPollGeneration;
+  const generation = ++systemDnsPollGeneration;
   renderHomeConnection();
   try {
+    if (reconnect) {
+      await invoke('launch_system_dns_action', { action: 'Disable', host: null });
+      await waitRegionState('disabled', null, generation);
+    }
     const message = await invoke('launch_system_dns_action', { action: 'Save', host });
     await refreshSystemDns();
     // A protected IPC acknowledgement proves that the service stored the
     // profile. Its status publication can lag behind by one polling cycle.
     systemDnsConfigured = true;
     savedProfileRegion = personalRegion(host);
+    if (savedProfileRegion && !savedRegions.includes(savedProfileRegion)) savedRegions.push(savedProfileRegion);
     profileEditing = false;
     const goHome = returnHomeAfterSave || requestedRegion !== null;
     requestedRegion = null;
@@ -766,8 +828,17 @@ get('apply-new-dot').addEventListener('click', async () => {
     if (goHome) {
       openTab('home');
     }
+    if (reconnect) {
+      await waitRegionState('disabled', savedProfileRegion, generation);
+      const region = savedProfileRegion;
+      systemDnsPendingAction = 'Enable';
+      renderHomeConnection();
+      await invoke('launch_system_dns_action', { action: 'Enable', host: null });
+      await waitRegionState('active', region, generation);
+    }
   } catch (error) {
-    profileNotice = 'Не удалось сохранить: ' + String(error);
+    profileNotice = 'Не удалось завершить настройку: ' + String(error);
+    if (!get('home').classList.contains('hidden')) homeFailure = profileNotice;
     get('system-dns-message').textContent = profileNotice;
   } finally {
     systemDnsOperationPending = false;

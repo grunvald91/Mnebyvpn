@@ -27,7 +27,7 @@ async function main() {
   if (out) fs.mkdirSync(out, { recursive: true });
   try {
     await page.addInitScript(() => {
-      const status = { dns_state: 'disabled', configured: false, profile_region: null,
+      const status = { dns_state: 'disabled', configured: false, profile_region: null, saved_regions: [],
         recovery_state: 'clear', last_error: null, adapter_count: 0,
         probe: { ipv4: { ok: true }, ipv6: { ok: true } } };
       window.__testStatus = status;
@@ -39,6 +39,11 @@ async function main() {
         if (args.action === 'Save') {
           status.configured = true;
           status.profile_region = args.host.endsWith('.dns.mnebyvpn.site') ? 'de' : 'fi';
+          status.saved_regions = [...new Set([...status.saved_regions, status.profile_region])];
+        }
+        if (args.action === 'SelectGermany' || args.action === 'SelectFinland') {
+          if (status.dns_state !== 'disabled') throw Error('Must restore DNS first');
+          status.profile_region = args.action === 'SelectGermany' ? 'de' : 'fi';
         }
         if (args.action === 'Enable') {
           status.dns_state = 'active'; status.adapter_count = 1; status.recovery_state = 'pending';
@@ -90,12 +95,18 @@ async function main() {
     await page.waitForFunction(() => document.getElementById('toggle-system-dns').getAttribute('aria-pressed') === 'true');
     if (out) await page.screenshot({path: path.join(out, '02-connected.png')});
     await fi.click();
+    await page.locator('#dot-host').fill('mnopqrstuvwx.fi.mnebyvpn.site');
+    await page.locator('#apply-new-dot').click();
+    await page.waitForFunction(() => document.getElementById('toggle-system-dns').getAttribute('aria-pressed') === 'true');
+    assert.equal(await fi.getAttribute('aria-pressed'), 'true');
+    await de.click();
+    await page.waitForFunction(() => document.getElementById('toggle-system-dns').getAttribute('aria-pressed') === 'true' &&
+      document.querySelector('[data-region="de"]').getAttribute('aria-pressed') === 'true');
     assert.equal(await power.isVisible(), true);
-    assert.match(await page.locator('#home-action-hint').innerText(), /Выключите/);
     await power.click();
     await page.waitForFunction(() => !document.getElementById('toggle-system-dns').disabled &&
       document.getElementById('toggle-system-dns').getAttribute('aria-pressed') === 'false');
-    assert.deepEqual(await page.evaluate(() => window.__testActions), ['Save','Enable','Disable']);
+    assert.deepEqual(await page.evaluate(() => window.__testActions), ['Save','Enable','Disable','Save','Enable','Disable','SelectGermany','Enable','Disable']);
     assert.equal(await de.getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors, []);
     console.log('Browser UX passed: real layout, focus, cancellation, validation, saved region, enable and disable (mock IPC)');

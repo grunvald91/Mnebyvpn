@@ -96,3 +96,5 @@ assert.ok(css.includes('--power-size:clamp(96px,min(35.6vw,27vh),164px)'), 'Powe
 
 assert.ok(html.includes('id="settings-back"') && html.includes('id="diagnostics-back"'), 'Settings and diagnostics need a direct path back');
 assert.ok(js.includes('savedProfileRegion') && js.includes('setMenuBackgroundInert'), 'Country selection and keyboard focus must reflect actual state');
+
+assert.ok(js.includes('waitRegionState') && js.includes('switchSavedRegion'), 'Switch only after confirmed restoration');
