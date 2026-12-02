@@ -173,9 +173,10 @@ test('cached authorization does not bypass premium quota denial',async()=>{
     for(let i=0;i<2;i++){
       const reply=once(socket,'data');
       socket.write(frame(request('claude.ai')));
-      await reply;
+      const [data]=await reply;
+      assert.equal(data.readUInt16BE(4)&15,i===0?0:2);
     }
-    assert.deepEqual([recognitions,reservations,settlements,mapped,direct],[1,2,1,1,1]);
+    assert.deepEqual([recognitions,reservations,settlements,mapped,direct],[1,2,1,1,0]);
   }finally{
     socket.destroy();
     await new Promise<void>(resolve=>listener.close(()=>resolve()));
