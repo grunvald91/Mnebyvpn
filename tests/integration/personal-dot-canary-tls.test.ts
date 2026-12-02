@@ -213,8 +213,11 @@ test('private canary DoT TLS + DB + origin/mapped DNS roundtrip and measured lat
     'UPDATE personal_dns_credentials SET query_limit_per_30d=14 WHERE entitlement_id=$1',
     [entitlement]);
   const afterQuota=await fresh.send(makeQuery('claude.ai',0x3500));
-  assert.equal(Array.from(afterQuota.subarray(-4)).join('.'),'198.51.100.8',
-    'After quota expires, only the independent real/origin A record may be returned');
+  assert.equal(afterQuota.readUInt16BE(2)&15,2);
+  assert.equal(afterQuota.readUInt16BE(6),0);
+  const ordinaryAfterQuota=await fresh.send(makeQuery('example.org',0x3501));
+  assert.equal(ordinaryAfterQuota.readUInt16BE(2)&15,0);
+  assert.equal(Array.from(ordinaryAfterQuota.subarray(-4)).join('.'),'198.51.100.8');
   const verified=await db.query('SELECT * FROM personal_dns_query_status($1)',[entitlement]);
   assert.equal(BigInt(verified.rows[0].used_queries),14n);
   console.info('MNEBYDNS_CANARY_LOCAL_END_TO_END=PASS');
