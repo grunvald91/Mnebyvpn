@@ -543,10 +543,17 @@ test('public /sub keeps verified FI AWG available when DE bridge fails and retur
 
    // 4. Both healthy -> /sub returns 200 with FI AWG and DE WS.
    await pool.query("UPDATE vpn_release_flags SET enabled=true WHERE feature='vpn_awg_clients'");
-   const bothUp=await fetch(root+'/sub/'+issued!.token+'?client=karing');
-   assert.equal(bothUp.status,200);
-   assert.deepEqual(Buffer.from((await bothUp.text()).trim(),'base64')
-     .toString('utf8').trim().split('\n'),[expectedFiLine,germanWebSocketOnly(profile)]);
+   // The existing bearer must return both flags in all supported feed variants.
+   // Assert literal labels independently of the production rendering helpers.
+   for(const suffix of ['', '?client=incy', '?client=karing']){
+     const bothUp=await fetch(root+'/sub/'+issued!.token+suffix);
+     assert.equal(bothUp.status,200);
+     const lines=Buffer.from((await bothUp.text()).trim(),'base64')
+       .toString('utf8').trim().split('\n').filter(line=>!line.startsWith('#'));
+     assert.deepEqual(lines,[expectedFiLine,germanWebSocketOnly(profile)]);
+     assert.deepEqual(lines.map(line=>decodeURIComponent(line.slice(line.indexOf('#')+1))),
+       ['🇫🇮 MNEBYVPN Финляндия','🇩🇪 MNEBYVPN Германия']);
+   }
  }finally{
    await stopFixture(child);
    await new Promise<void>(resolve=>worker.close(()=>resolve()));
