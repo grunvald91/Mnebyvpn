@@ -546,7 +546,7 @@ test('public /sub keeps verified FI AWG available when DE bridge fails and retur
    // The existing bearer must return both flags in all supported feed variants.
    // Assert literal labels independently of the production rendering helpers.
    for(const suffix of ['', '?client=incy', '?client=karing']){
-     const bothUp=await fetch(root+'/sub/'+issued!.token+suffix);
+     const bothUp:Response=await fetch(root+'/sub/'+issued!.token+suffix);
      assert.equal(bothUp.status,200);
      const lines=Buffer.from((await bothUp.text()).trim(),'base64')
        .toString('utf8').trim().split('\n').filter(line=>!line.startsWith('#'));
