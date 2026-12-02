@@ -1029,6 +1029,23 @@ mod system_dns_tests {
     }
 
     #[test]
+    fn regional_identity_preserves_legacy_germany_and_rejects_other_zones() {
+        let mut profile = ControllerConfig {
+            version: 1,
+            enabled: false,
+            dot_host: "abcdefghijkl.dns.mnebyvpn.site".into(),
+            upstream_addresses: vec!["192.0.2.1:853".parse().unwrap()],
+        };
+        assert_eq!(profile.region(), Some("de"));
+        profile.dot_host = "mnopqrstuvwx.fi.mnebyvpn.site".into();
+        assert_eq!(profile.region(), Some("fi"));
+        profile.dot_host = "abcdefghijkl.de.mnebyvpn.site".into();
+        assert_eq!(profile.region(), None);
+        profile.dot_host = "short.fi.mnebyvpn.site".into();
+        assert_eq!(profile.region(), None);
+    }
+
+    #[test]
     fn controller_config_requires_pinned_dot_address_when_enabled() {
         let config = ControllerConfig {
             version: 1,
