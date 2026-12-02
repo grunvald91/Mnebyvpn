@@ -54,7 +54,7 @@ test('upstream failure and forged response release quota and return SERVFAIL, ne
  }
 });
 
-test('DB outage returns SERVFAIL while genuine quota/inactive denial stays direct',async()=>{
+test('DB outage, quota and inactive entitlement all fail closed for mapped domains',async()=>{
  let mapped=0,direct=0;
  for(const verdict of ['DENY_QUOTA','DENY_INACTIVE']){
   const request=query('claude.ai');
@@ -63,7 +63,7 @@ test('DB outage returns SERVFAIL while genuine quota/inactive denial stays direc
    async()=>{throw Error('should not finalize');},
    async q=>{mapped++;return answer(q);},
    async q=>{direct++;return answer(q);});
-  assert.equal(isServfail(request,res),false);
+  assert.equal(isServfail(request,res),true);
  }
  const request=query('claude.ai');
  const res=await resolvePersonalDnsWithSettlement(host,request,
@@ -72,7 +72,7 @@ test('DB outage returns SERVFAIL while genuine quota/inactive denial stays direc
   async q=>{mapped++;return answer(q);},
   async q=>{direct++;return answer(q);});
  assert.equal(isServfail(request,res),true);
- assert.equal(mapped,0);assert.equal(direct,2);
+ assert.equal(mapped,0);assert.equal(direct,0);
 });
 
 test('failed settlement suppresses paid mapping without direct origin leak',async()=>{
@@ -80,7 +80,7 @@ test('failed settlement suppresses paid mapping without direct origin leak',asyn
  const request=query('claude.ai');
  const response=await resolvePersonalDnsWithSettlement(host,request,
   ()=> 'premium',async()=> 'RESERVED',
-  async()=> 'RELEASED',
+  async()=> 'DENY_INACTIVE',
   async()=>{calls++;return answer(query('claude.ai'));},
   async q=>{calls++;return answer(q);});
  assert.equal(calls,1);
