@@ -333,6 +333,8 @@ pub enum ControlRequest {
     ConfigureAndEnable(String),
     ConfigureOnly(String),
     ProbeSaved,
+    SelectGermany,
+    SelectFinland,
     EmergencyRestore,
 }
 impl ControlRequest {
@@ -343,6 +345,8 @@ impl ControlRequest {
             Self::ConfigureAndEnable(_) => CONTROL_CONFIGURE_AND_ENABLE,
             Self::ConfigureOnly(_) => CONTROL_CONFIGURE_ONLY,
             Self::ProbeSaved => 0x35,
+            Self::SelectGermany => 0x36,
+            Self::SelectFinland => 0x37,
             Self::EmergencyRestore => 0x33,
         }
     }
@@ -352,6 +356,8 @@ impl ControlRequest {
             0x30 => Some(Self::Disable),
             0x33 => Some(Self::EmergencyRestore),
             0x35 => Some(Self::ProbeSaved),
+            0x36 => Some(Self::SelectGermany),
+            0x37 => Some(Self::SelectFinland),
             _ => None,
         }
     }
@@ -590,6 +596,14 @@ mod control_tests {
         );
         assert_eq!(ControlRequest::from_byte(0x21), None);
         assert_eq!(ControlRequest::from_byte(0xff), None);
+        assert_eq!(
+            ControlRequest::from_byte(0x36),
+            Some(ControlRequest::SelectGermany)
+        );
+        assert_eq!(
+            ControlRequest::from_byte(0x37),
+            Some(ControlRequest::SelectFinland)
+        );
         assert_eq!(
             ControlRequest::from_byte(0x33),
             Some(ControlRequest::EmergencyRestore)

@@ -257,6 +257,18 @@ pub struct ControllerConfig {
 }
 
 impl ControllerConfig {
+    pub fn region(&self) -> Option<&'static str> {
+        let (label, zone) = self.dot_host.split_once('.')?;
+        if label.len() != 12 || !label.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        match zone {
+            "dns.mnebyvpn.site" => Some("de"),
+            "fi.mnebyvpn.site" => Some("fi"),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("Unsupported DNS controller configuration version".into());
@@ -613,8 +625,12 @@ impl ProtectedJournal {
     }
 
     pub fn read_controller_config(&self) -> Result<Option<ControllerConfig>, String> {
+        self.read_profile_file(CONFIG_NAME)
+    }
+
+    fn read_profile_file(&self, name: &str) -> Result<Option<ControllerConfig>, String> {
         windows_acl::verify_existing_private_directory(&self.inner.directory)?;
-        let path = self.inner.directory.join(CONFIG_NAME);
+        let path = self.inner.directory.join(name);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -639,10 +655,19 @@ impl ProtectedJournal {
     }
 
     pub fn write_controller_config(&self, config: &ControllerConfig) -> Result<(), String> {
+        self.write_profile_file(CONFIG_NAME, CONFIG_STAGING_NAME, config)
+    }
+
+    fn write_profile_file(
+        &self,
+        name: &str,
+        staging_name: &str,
+        config: &ControllerConfig,
+    ) -> Result<(), String> {
         windows_acl::verify_existing_private_directory(&self.inner.directory)?;
         config.validate()?;
-        let staging = self.inner.directory.join(CONFIG_STAGING_NAME);
-        let target = self.inner.directory.join(CONFIG_NAME);
+        let staging = self.inner.directory.join(staging_name);
+        let target = self.inner.directory.join(name);
         if staging.exists() {
             return Err("An interrupted DNS controller configuration write requires review".into());
         }
@@ -663,8 +688,50 @@ impl ProtectedJournal {
         drop(file);
         fs::rename(&staging, &target)
             .map_err(|error| format!("Cannot commit controller configuration: {error}"))?;
-        if self.read_controller_config()?.as_ref() != Some(config) {
+        if self.read_profile_file(name)?.as_ref() != Some(config) {
             return Err("Controller configuration read-back mismatch".into());
+        }
+        Ok(())
+    }
+
+    fn region_files(region: &str) -> Result<(&'static str, &'static str), String> {
+        match region {
+            "de" => Ok(("profile-de-v1.json", "profile-de-v1.writing")),
+            "fi" => Ok(("profile-fi-v1.json", "profile-fi-v1.writing")),
+            _ => Err("Unsupported DNS profile country".into()),
+        }
+    }
+
+    pub fn read_regional_profile(&self, region: &str) -> Result<Option<ControllerConfig>, String> {
+        let (name, _) = Self::region_files(region)?;
+        // Current controller remains canonical, including legacy installations.
+        if let Some(current) = self.read_controller_config()? {
+            if current.region() == Some(region) {
+                return Ok(Some(ControllerConfig {
+                    enabled: false,
+                    ..current
+                }));
+            }
+        }
+        let profile = self.read_profile_file(name)?;
+        if profile.as_ref().is_some_and(|config| {
+            config.enabled || config.region() != Some(region)
+        }) {
+            return Err("Invalid stored regional DNS profile".into());
+        }
+        Ok(profile)
+    }
+
+    pub fn archive_regional_profile(&self, config: &ControllerConfig) -> Result<(), String> {
+        if let Some(region) = config.region() {
+            let (name, staging) = Self::region_files(region)?;
+            let archived = ControllerConfig {
+                enabled: false,
+                ..config.clone()
+            };
+            if self.read_profile_file(name)?.as_ref() != Some(&archived) {
+                self.write_profile_file(name, staging, &archived)?;
+            }
         }
         Ok(())
     }

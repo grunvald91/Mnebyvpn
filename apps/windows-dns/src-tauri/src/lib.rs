@@ -101,7 +101,7 @@ fn run_elevated_setup(command: &str) -> Result<String, String> {
 async fn launch_system_dns_action(action: String, host: Option<String>) -> Result<String, String> {
     if !matches!(
         action.as_str(),
-        "Enable" | "Save" | "TestSaved" | "Disable" | "Upgrade" | "Repair"
+        "Enable" | "Save" | "TestSaved" | "Disable" | "Upgrade" | "Repair" | "SelectGermany" | "SelectFinland"
     ) {
         return Err("Недопустимая операция системного DNS".to_owned());
     }
@@ -150,6 +150,16 @@ async fn launch_system_dns_action(action: String, host: Option<String>) -> Resul
                     } else {
                         Err("Введите персональный DNS-адрес.".to_owned())
                     }
+                }
+                "SelectGermany" | "SelectFinland" => {
+                    let request = if action == "SelectGermany" {
+                        ControlRequest::SelectGermany
+                    } else {
+                        ControlRequest::SelectFinland
+                    };
+                    send_control(request)
+                        .map_err(|error| format!("Не удалось выбрать страну: {error}"))?;
+                    Ok("Сохранённый профиль выбран.".to_owned())
                 }
                 "TestSaved" => {
                     send_control(ControlRequest::ProbeSaved)

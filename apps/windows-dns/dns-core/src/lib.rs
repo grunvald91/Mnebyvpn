@@ -58,6 +58,8 @@ pub struct ServiceReport {
     #[serde(default)]
     pub profile_region: Option<String>,
     #[serde(default)]
+    pub saved_regions: Vec<String>,
+    #[serde(default)]
     pub last_error: Option<String>,
 }
 
