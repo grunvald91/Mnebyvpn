@@ -14,11 +14,14 @@ type IndexStatus={
   verdict?:string;coverageState?:string;robotsTxtState?:string;
   indexingState?:string;pageFetchState?:string;
   lastCrawlTime?:string;userCanonical?:string;googleCanonical?:string;
+  sitemap?:string[];referringUrls?:string[];crawledAs?:string;
 };
 export type PublicIndexRow={
   path:string;verdict:'PASS'|'FAIL'|'NEUTRAL'|'UNKNOWN'|'ERROR';
   coverage:string;robots:string;fetchStatus:string;indexing:string;
   crawl:string;canonical:'same'|'different'|'unknown';issue:string;
+  discovery:'sitemap-reported'|'other-sitemap-reported'|'not-reported';
+  referrersReported:boolean; crawler:'MOBILE'|'DESKTOP'|'unknown';
 };
 
 function safeStatus(value:unknown):string{
@@ -33,6 +36,7 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
     path,verdict:'UNKNOWN',coverage:'нет данных',robots:'нет данных',
     fetchStatus:'нет данных',indexing:'нет данных',crawl:'неизвестно',
     canonical:'unknown',issue:'Недостаточно данных для вывода об индексации',
+    discovery:'not-reported',referrersReported:false,crawler:'unknown',
   };
   if(apiError)return {...base,verdict:'ERROR',issue:'URL Inspection API: ошибка проверки'};
   if(!status)return {...base,issue:'URL Inspection не вернул сведения о странице'};
@@ -47,6 +51,10 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
     crawl:typeof status.lastCrawlTime==='string'&&
       /^\d{4}-\d{2}-\d{2}T/.test(status.lastCrawlTime)?
       status.lastCrawlTime.slice(0,10):'неизвестно',canonical,
+    discovery:Array.isArray(status.sitemap)&&status.sitemap.includes(GSC_ORIGIN+'/sitemap.xml')?'sitemap-reported':
+      Array.isArray(status.sitemap)&&status.sitemap.length>0?'other-sitemap-reported':'not-reported',
+    referrersReported:Array.isArray(status.referringUrls)&&status.referringUrls.length>0,
+    crawler:status.crawledAs==='MOBILE'||status.crawledAs==='DESKTOP'?status.crawledAs:'unknown',
   };
   const state=(status.coverageState??'').toLowerCase();
   if(verdict==='PASS')return {...result,issue:canonical==='different'?
@@ -56,6 +64,23 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
     return {...result,issue:'Google: сканирование заблокировано robots.txt'};
   if(status.indexingState==='BLOCKED_BY_META_TAG'||status.indexingState==='BLOCKED_BY_HTTP_HEADER')
     return {...result,issue:'Google: обнаружен запрет noindex'};
+  const fetchIssues:Record<string,string>={
+    REDIRECT_ERROR:'Google: ошибка переадресации',
+    NOT_FOUND:'Google: HTTP 404',
+    SOFT_404:'Google: soft 404',
+    ACCESS_DENIED:'Google: HTTP 401',
+    ACCESS_FORBIDDEN:'Google: HTTP 403',
+    SERVER_ERROR:'Google: ошибка сервера 5xx',
+    BLOCKED_4XX:'Google: другая ошибка HTTP 4xx',
+    INTERNAL_CRAWL_ERROR:'Google: внутренняя ошибка обхода',
+    INVALID_URL:'Google: некорректный URL',
+  };
+  if(status.pageFetchState&&Object.hasOwn(fetchIssues,status.pageFetchState))
+    return {...result,issue:fetchIssues[status.pageFetchState]};
+  if(/page with redirect|страница с переадресацией/i.test(state))
+    return {...result,issue:'Google: страница с переадресацией; проверить конечный URL'};
+  if(/unknown to google|url неизвестен|неизвестен google/i.test(state))
+    return {...result,issue:'URL неизвестен Google; проверить обнаружение и внутренние ссылки'};
   if(/discovered|обнаружен/i.test(state))
     return {...result,issue:'Google обнаружил страницу, но пока не просканировал'};
   if(/crawled|просканирован/i.test(state))
@@ -72,6 +97,9 @@ export function formatIndexAudit(rows:PublicIndexRow[]):string{
     '',
     'Только данные индекса Google. Отсутствие поисковых показов не равно отсутствию индексации.',
     'Не включены: поисковые запросы, клики, показы, ключи и персональные страницы.',
+    'Индексация: '+rows.filter(r=>r.verdict==='PASS').length+'/'+rows.length+' URL; остальные не подтверждены как индексируемые.',
+    'Успех API не означает успешную индексацию. Последний обход URL — не полный отчёт Crawl Stats.',
+    'Ручные меры и безопасность: не проверены (нет публичного API для этих отчётов).',
     '',
     '| Страница | Вердикт API | Состояние | Последний обход | Canonical | Приоритет проверки |',
     '|---|---|---|---|---|---|',
@@ -83,6 +111,10 @@ export function formatIndexAudit(rows:PublicIndexRow[]):string{
   for(const row of rows)if(row.verdict!=='PASS')
     lines.push('- `'+row.path+'`: robots='+row.robots+
       '; индексирование='+row.indexing+'; загрузка='+row.fetchStatus);
+  lines.push('','Обнаружение и обход (сведения Google, не полный список источников):','');
+  for(const row of rows)lines.push('- `'+row.path+'`: sitemap='+row.discovery+
+    '; referring URLs reported='+row.referrersReported+'; crawler='+row.crawler);
+  lines.push('','Отсутствие sitemap или referring URLs в ответе не доказывает, что Google их не знает.');
   lines.push('','Источник: [Google URL Inspection API](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect).',
     'Не используется Live URL Test: данные Google относятся к версии в индексе.','');
   return lines.join('\n');
@@ -143,7 +175,8 @@ export async function main():Promise<void>{
     '; verdict='+row.verdict+'; coverage='+row.coverage+
     '; last_crawl='+row.crawl+'; canonical='+row.canonical+
     '; robots='+row.robots+'; indexing='+row.indexing+
-    '; fetch='+row.fetchStatus);
+    '; fetch='+row.fetchStatus+'; discovery='+row.discovery+
+    '; referrers_reported='+row.referrersReported+'; crawler='+row.crawler);
   const summary=process.env.GITHUB_STEP_SUMMARY;
   if(summary)appendFileSync(summary,markdown);
   else process.stdout.write(markdown);
@@ -154,6 +187,8 @@ export async function main():Promise<void>{
     '; failed='+rows.filter(r=>r.verdict==='FAIL').length+
     '; unknown='+rows.filter(r=>r.verdict==='UNKNOWN'||r.verdict==='NEUTRAL').length+
     '; api_errors='+apiErrors);
+  const indexed=rows.filter(r=>r.verdict==='PASS').length;
+  console.log('SEO_INDEX_COVERAGE='+indexed+'/'+rows.length+'; status='+(indexed===rows.length?'ALL_INDEXED':'NOT_ALL_CONFIRMED')+'; manual_actions=NOT_CHECKED; security=NOT_CHECKED');
   assertIndexAuditComplete(rows);
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
