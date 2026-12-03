@@ -56,7 +56,7 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
     referrersReported:Array.isArray(status.referringUrls)&&status.referringUrls.length>0,
     crawler:status.crawledAs==='MOBILE'||status.crawledAs==='DESKTOP'?status.crawledAs:'unknown',
   };
-  const state=(status.coverageState??'').toLowerCase();
+  const state=typeof status.coverageState==='string'?status.coverageState.toLowerCase():'';
   if(verdict==='PASS')return {...result,issue:canonical==='different'?
     'В индексе, но Google выбрал другой canonical; проверить дубли':
     'Индексация подтверждена URL Inspection'};
@@ -81,14 +81,18 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
     return {...result,issue:'Google: страница с переадресацией; проверить конечный URL'};
   if(/unknown to google|url неизвестен|неизвестен google/i.test(state))
     return {...result,issue:'URL неизвестен Google; проверить обнаружение и внутренние ссылки'};
-  if(/discovered|обнаружен/i.test(state))
+  if(/discovered\s*[-–—]\s*currently not indexed|обнаружен[^;]*не проиндексирован/i.test(state))
     return {...result,issue:'Google обнаружил страницу, но пока не просканировал'};
-  if(/crawled|просканирован/i.test(state))
+  if(/crawled\s*[-–—]\s*currently not indexed|просканирован[^;]*не проиндексирован/i.test(state))
     return {...result,issue:'Google просканировал страницу, но пока не индексировал'};
   if(/duplicate|дубликат|canonical|каноническ/i.test(state)||canonical==='different')
     return {...result,issue:'Google считает URL дубликатом или выбрал другой canonical'};
   if(verdict==='FAIL')return {...result,issue:'URL Inspection не подтверждает индексацию; изучить coverage'};
   return {...result,issue:'Статус не позволяет подтвердить индексацию'};
+}
+
+export function canonicalIndexedCount(rows:readonly PublicIndexRow[]):number{
+  return rows.filter(r=>r.verdict==='PASS'&&r.canonical==='same').length;
 }
 
 export function formatIndexAudit(rows:PublicIndexRow[]):string{
@@ -97,7 +101,7 @@ export function formatIndexAudit(rows:PublicIndexRow[]):string{
     '',
     'Только данные индекса Google. Отсутствие поисковых показов не равно отсутствию индексации.',
     'Не включены: поисковые запросы, клики, показы, ключи и персональные страницы.',
-    'Индексация: '+rows.filter(r=>r.verdict==='PASS').length+'/'+rows.length+' URL; остальные не подтверждены как индексируемые.',
+    'Индексация: '+canonicalIndexedCount(rows)+'/'+rows.length+' URL с подтверждённым совпадением canonical; остальные не подтверждены как проиндексированные канонические URL.',
     'Успех API не означает успешную индексацию. Последний обход URL — не полный отчёт Crawl Stats.',
     'Ручные меры и безопасность: не проверены (нет публичного API для этих отчётов).',
     '',
@@ -187,7 +191,7 @@ export async function main():Promise<void>{
     '; failed='+rows.filter(r=>r.verdict==='FAIL').length+
     '; unknown='+rows.filter(r=>r.verdict==='UNKNOWN'||r.verdict==='NEUTRAL').length+
     '; api_errors='+apiErrors);
-  const indexed=rows.filter(r=>r.verdict==='PASS').length;
+  const indexed=canonicalIndexedCount(rows);
   console.log('SEO_INDEX_COVERAGE='+indexed+'/'+rows.length+'; status='+(indexed===rows.length?'ALL_INDEXED':'NOT_ALL_CONFIRMED')+'; manual_actions=NOT_CHECKED; security=NOT_CHECKED');
   assertIndexAuditComplete(rows);
 }
