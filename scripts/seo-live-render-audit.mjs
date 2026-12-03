@@ -23,7 +23,7 @@ async function check(mode,js,ua){
     assert.equal(page.url(),origin+'/');
     assert.doesNotMatch(response.headers()['x-robots-tag']||'',/\bnoindex\b/i);
     if(js)await page.waitForFunction(()=>document.body.classList.contains('journey-active')&&
-      document.body.dataset.journeyView==='plans',{timeout:20000});
+      document.body.dataset.journeyView==='plans',undefined,{timeout:20000});
     else await page.waitForLoadState('load',{timeout:20000});
     const result=await page.evaluate(({guides,origin})=>{
       const visible=element=>{
