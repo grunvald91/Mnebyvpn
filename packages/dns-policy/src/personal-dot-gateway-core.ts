@@ -139,18 +139,7 @@ export function servfailDnsResponse(query:Uint8Array):Uint8Array{
   return reply;
 }
 
-const expectedNonPremiumDenial=(status:string):boolean=>
-  status==='DENY_QUOTA'||status==='DENY_INACTIVE';
-
-/**
- * After a customer's quota is used or a subscription is inactive,
- * fall back to trusted DIRECT upstream DNS, not to the SmartDNS-mapped
- * CoreDNS zone. This preserves ordinary websites instead of breaking
- * the phone's entire "Private DNS" connection.
- *
- * It is NOT a paid SNI proxy authorization: clients can still directly
- * reach an independently open HTTPS proxy. That bypass must be fixed.
- */
+/** Only ordinary domains may use the direct resolver. */
 export async function resolvePersonalDnsMessage(
   tlsSni:string,
   dnsWire:Uint8Array,
@@ -166,8 +155,6 @@ export async function resolvePersonalDnsMessage(
   try{
     route=await classify(question);
   }catch{
-    // Missing/failed route policy must not break ordinary DNS or grant
-    // unmetered premium answers: resolve the origin through direct DNS.
     return servfailDnsResponse(dnsWire);
   }
   if(route==='direct')return direct(dnsWire);
@@ -176,7 +163,6 @@ export async function resolvePersonalDnsMessage(
   try{
     status=await consume(label);
   }catch{
-    // A DB failure never opens unbilled SmartDNS routes; normal DNS only.
     return servfailDnsResponse(dnsWire);
   }
   if(status==='ALLOWED'){
@@ -188,10 +174,7 @@ export async function resolvePersonalDnsMessage(
       return servfailDnsResponse(dnsWire);
     }
   }
-  // Explicit expiry/quota denial may revert to ordinary DNS; infrastructure
-  // errors or unknown authorization verdicts must never silently go direct.
-  return expectedNonPremiumDenial(status)
-    ?direct(dnsWire):servfailDnsResponse(dnsWire);
+  return servfailDnsResponse(dnsWire);
 }
 
 
@@ -244,14 +227,13 @@ export async function resolvePersonalDnsWithSettlement(
   let route:DnsRoute;
   try{route=await classify(question);}
   catch{return servfailDnsResponse(dnsWire);}
-  if(route==='direct'&&!meterAll)return direct(dnsWire,signal);
-  if(route!=='premium'&&route!=='direct')throw Error('Untrusted DNS route classification');
+  if(route==='direct')return direct(dnsWire,signal);
+  if(route!=='premium')throw Error('Untrusted DNS route classification');
   const id=randomUUID();
   let status:string;
   try{status=await reserve(label,id);}
   catch{return servfailDnsResponse(dnsWire);}
-  if(status!=='RESERVED')return !meterAll&&expectedNonPremiumDenial(status)
-    ?direct(dnsWire,signal):servfailDnsResponse(dnsWire);
+  if(status!=='RESERVED')return servfailDnsResponse(dnsWire);
   let released=false;
   const release=async()=>{
     if(released)return;
@@ -260,7 +242,7 @@ export async function resolvePersonalDnsWithSettlement(
   };
   if(signal?.aborted){await release();throw Error('DNS request aborted');}
   try{
-    const result=await (route==='direct'?direct:mapped)(dnsWire,signal);
+    const result=await mapped(dnsWire,signal);
     if(signal?.aborted||!dnsResponseMatchesQuestion(dnsWire,result)){
       await release();
       if(signal?.aborted)throw Error('DNS request aborted');
@@ -272,8 +254,7 @@ export async function resolvePersonalDnsWithSettlement(
     released=true;
     if(signal?.aborted)throw Error('DNS request aborted');
     if(verdict==='SETTLED')return result;
-    return !meterAll&&expectedNonPremiumDenial(verdict)
-      ?direct(dnsWire,signal):servfailDnsResponse(dnsWire);
+    return servfailDnsResponse(dnsWire);
   }catch(err){
     await release();
     if(signal?.aborted)throw Error('DNS request aborted');

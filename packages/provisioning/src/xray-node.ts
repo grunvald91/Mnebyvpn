@@ -12,7 +12,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIXED_NODE_URL='http://10.66.77.1:18944/v1/provision';
 const WEB_PROFILE_HOST='cdn.servgo.ru';
 // Country-only customer-facing label; transport remains in URI fields.
-const NODE_DISPLAY_NAME=vpnCountryLabel('Германия');
+const NODE_DISPLAY_NAME=vpnCountryLabel('Германия','DE');
 export interface RealityPublicConfig {
   publicKey:string;
   shortId:string;

@@ -105,7 +105,7 @@ test('a premium domain consumes one query before the SmartDNS mapped answer',asy
   assert.deepEqual(calls,['debit','mapped']);
 });
 
-test('quota exhaustion or refund preserves ordinary DNS and never uses premium mapping',async()=>{
+test('denied mapped domains never reach the direct resolver',async()=>{
   for(const outcome of ['DENY_QUOTA','DENY_INACTIVE']){
     const steps:string[]=[];
     const data=await resolvePersonalDnsMessage(host,query('claude.ai'),
@@ -113,8 +113,8 @@ test('quota exhaustion or refund preserves ordinary DNS and never uses premium m
       async()=>{steps.push('debit');return outcome;},
       async()=>{steps.push('mapped');throw new Error('premium bypass');},
       async()=>{steps.push('direct');return Uint8Array.from([3]);});
-    assert.deepEqual([...data],[3]);
-    assert.deepEqual(steps,['debit','direct']);
+    assert.deepEqual(data,servfailDnsResponse(query('claude.ai')));
+    assert.deepEqual(steps,['debit']);
   }
 });
 

@@ -438,6 +438,39 @@
     </section>
   </main>
   <footer class="footer"><div class="shell footer-inner"><div class="brand footer-brand"><img class="brand-avatar" src="/brand-avatar.webp" alt="" width="34" height="34" decoding="async"><span class="brand-text">MNEBY<span>VPN</span></span></div><p>«Мне бы VPN» (MNEBYVPN) — VPN и Smart DNS. Разные режимы доступа; доступность зависит от сети, устройства и выбранной конфигурации.</p><div class="footer-links"><a href="https://t.me/MNEBYVPN_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram-бот MNEBYVPN">@MNEBYVPN_bot</a><button class="footer-about" type="button" data-about-open="roadmap">Roadmap</button><a href="#contact-support">Поддержка</a><a href="/terms">Оферта</a><a href="/agreement">Соглашение</a><a href="/privacy">Обработка данных</a></div></div></footer>
+  <dialog id="technology-dialog" class="technology-dialog" aria-labelledby="technology-title" aria-modal="true">
+    <div class="technology-dialog-inner">
+      <header class="technology-dialog-head">
+        <div><p class="technology-kicker">MNEBYVPN · ТРИ ТЕХНОЛОГИИ</p><h2 id="technology-title">Smart DNS</h2></div>
+        <button class="technology-close" type="button" aria-label="Закрыть окно" autofocus>×</button>
+      </header>
+      <div class="technology-dialog-body">
+        <section data-technology-panel="smart_dns" hidden>
+          <p class="technology-lead">Привычный интернет без необходимости постоянно включать VPN.</p>
+          <h3>Как работает</h3><p>Smart DNS направляет подключения к поддерживаемым зарубежным сервисам по специальным маршрутам. Остальные сайты используют обычное интернет-соединение.</p>
+          <h3>Что удобно</h3><ul><li>Настраивается один раз: персональный DNS-адрес на Android или профиль на iPhone, iPad и Mac.</li><li>Можно пользоваться поддерживаемыми сервисами, например ChatGPT, Claude и Gemini, без постоянного VPN.</li><li>Не перенаправляет весь интернет-трафик через VPN.</li></ul>
+          <h3>Чем отличается</h3><p>В отличие от VPN, Smart DNS не шифрует весь трафик и не меняет IP-адрес для всех сайтов. Работает с поддерживаемыми ресурсами.</p>
+        </section>
+        <section data-technology-panel="vpn" hidden>
+          <p class="technology-lead">Для ситуаций, когда обычного подключения или Smart DNS недостаточно.</p>
+          <h3>Как работает</h3><p>VPN создаёт защищённое соединение с сервером выбранной страны. Трафик, направленный через VPN, выходит в интернет через этот сервер.</p>
+          <h3>Что удобно</h3><ul><li>Подходит для приложений и сайтов, для которых одного Smart DNS недостаточно.</li><li>Можно включать по необходимости и выключать, когда он больше не нужен.</li><li>Вы можете выбирать доступную страну подключения в своём VPN-клиенте.</li></ul>
+          <h3>Чем отличается</h3><p>VPN защищает трафик, проходящий через туннель, и может менять видимый IP-адрес для подключений через него. Smart DNS и Telegram-прокси предназначены для более узких задач.</p>
+        </section>
+        <section data-technology-panel="telegram" hidden>
+          <p class="technology-lead">Отдельное подключение специально для Telegram.</p>
+          <h3>Как работает</h3><p>Прокси использует HTTPS/WebSocket для отдельного подключения Telegram. Он не заменяет VPN и не перенаправляет трафик других приложений.</p>
+          <h3>Что удобно</h3><ul><li>Подключение по ссылке и инструкции из личного кабинета.</li><li>Не нужно включать VPN только ради Telegram, если прокси работает в вашей сети.</li><li>Можно использовать параллельно со Smart DNS, не отключая DNS.</li></ul>
+          <h3>Чем отличается</h3><p>Smart DNS предназначен для выбранных интернет-сервисов, VPN — для более широкого набора подключений, а прокси — только для Telegram.</p>
+        </section>
+        <section class="technology-together">
+          <h3>Почему удобно использовать все три</h3>
+          <p>Настройте Smart DNS для поддерживаемых сервисов, Telegram-прокси для мессенджера и включайте VPN по необходимости. Они дополняют друг друга: не нужно постоянно переключать настройки DNS или прокси при использовании VPN, если ваше устройство и VPN-клиент поддерживают совместную работу.</p>
+          <p class="technology-note"><strong>Совет:</strong> выбирайте одну страну для всех трёх подключений: Германия с Германией или Финляндия с Финляндией. Совместимость и доступность зависят от сети, устройства и настроек клиента; автоматическое переключение между технологиями не обещается.</p>
+        </section>
+      </div>
+    </div>
+  </dialog>
   <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title" aria-modal="true">
     <div class="about-dialog-head">
       <div>

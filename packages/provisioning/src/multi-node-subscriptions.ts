@@ -143,7 +143,7 @@ export function verifiedAdditionalVpnLinks(
   for(const row of rows){
     if(names.has(row.node_id)||!safeRow(row,owner,key,now))continue;
     names.add(row.node_id);
-    const label=vpnCountryLabel(row.country_name_ru);
+    const label=vpnCountryLabel(row.country_name_ru,row.country_code);
     uris.push(row.profile_uri+'#'+encodeURIComponent(label));
   }
   return uris;

@@ -68,5 +68,5 @@ export function verifiedIncyAwgLine(
      !conf.includes('Endpoint = fi.mnebyvpn.site:51821'))
     throw Error('Incomplete AmneziaWG 3.1 client profile');
   return 'amneziawg://'+Buffer.from(conf,'utf8').toString('base64url')+
-    '#'+encodeURIComponent(vpnCountryLabel('Финляндия'));
+    '#'+encodeURIComponent(vpnCountryLabel('Финляндия','FI'));
 }
