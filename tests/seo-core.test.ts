@@ -77,6 +77,7 @@ test('homepage visibly associates Cyrillic brand spellings with its canonical si
     assert.equal(item?.name,'MNEBYVPN');
     assert.deepEqual(item?.alternateName,['Мне бы VPN','Мне бы ВПН','МНЕБЫВПН']);
     assert.equal(item?.url,origin+'/');
+    if(type==='Organization')assert.deepEqual(item?.sameAs,['https://t.me/MNEBYVPN_bot']);
   }
   assert.match(head,/<meta property="og:site_name" content="MNEBYVPN">/);
   assert.match(body,/<nav class="journey-guide-links"[^>]*>[\s\S]*?<p>MNEBYVPN[^<]*MNEBYDNS[^<]*<\/p>/);
