@@ -72,12 +72,14 @@ function fmt(m:Metrics|null):string{
 export function formatBrandReport(report:BrandReport):string{
   const lines=['MNEBYVPN · ежедневный контроль бренда',
     report.period.startDate+' — '+report.period.endDate+' (28 дней, финальные данные Google, PT)',
-    'Цель: средняя позиция главной по MNEBYVPN ≤ 1,5 при наличии показов. Это ориентир, не гарантия первого места.',''];
+    'Цель: средняя позиция главной по MNEBYVPN = 1 при наличии показов. Это ориентир, не гарантия первого места в каждой выдаче.',''];
   for(const row of report.rows){
     lines.push(row.label,'  Домен: '+fmt(row.property),'  Главная: '+fmt(row.home));
-    if(row.home?.position!=null&&row.home.position>1.5)lines.push('  Цель пока не достигнута.');
-    else if(!row.home||row.home.position===null)lines.push('  Цель не измерена: недостаточно данных.');
-    else lines.push('  Ориентир достигнут в среднем.');
+    if(row.label==='MNEBYVPN'){
+      if(row.home?.position!=null&&row.home.position>1)lines.push('  Цель пока не достигнута.');
+      else if(!row.home||row.home.position===null)lines.push('  Цель не измерена: недостаточно данных.');
+      else lines.push('  Ориентир достигнут в среднем.');
+    }
   }
   lines.push('','Google скрывает часть редких запросов; нет строки ≠ ноль показов. Средняя позиция не равна позиции в конкретной выдаче. Домен и главная агрегируются отдельно.');
   return lines.join('\n');
@@ -90,7 +92,8 @@ export async function main():Promise<void>{
     throw Error('BRAND_PRIVATE_DELIVERY_NOT_CONFIGURED');
   const report=await readBrandReport(process.env.GSC_SITE_URL||'sc-domain:mnebyvpn.site',credentials);
   if(process.env.GITHUB_ACTIONS==='true'){
-    await sendGscReportToExistingOwner(formatBrandReport(report),botToken);
+    try{await sendGscReportToExistingOwner(formatBrandReport(report),botToken);}
+    catch{throw Error('BRAND_PRIVATE_DELIVERY_FAILED');}
     console.log('BRAND_REPORT=DELIVERED; QUERIES=6; PRIVATE_METRICS_EXPORTED=0');
   }else process.stdout.write(formatBrandReport(report)+'\n');
 }
