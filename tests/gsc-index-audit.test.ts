@@ -106,3 +106,31 @@ test('Google public index audit has daily read-only checks for 11 sitemap URLs',
   assert.match(workflow,/node --experimental-strip-types scripts\/gsc-index-audit\.ts/);
   assert.ok(!workflow.includes('TELEGRAM_BOT_TOKEN'));
 });
+
+
+test('Google discovery diagnostics distinguish unknown, redirects and actual fetch failures',()=>{
+  const unknown=describeIndex('/vpn',{verdict:'NEUTRAL',coverageState:'URL неизвестен Google'});
+  assert.match(unknown.issue,/неизвестен Google/);
+  assert.equal(unknown.discovery,'not-reported');
+  assert.equal(unknown.crawler,'unknown');
+  const redirect=describeIndex('/vpn',{verdict:'NEUTRAL',coverageState:'Страница с переадресацией'});
+  assert.match(redirect.issue,/переадресацией/);
+  for(const [state,pattern] of [
+    ['REDIRECT_ERROR',/переадресации/],['NOT_FOUND',/404/],['SOFT_404',/soft 404/],
+    ['SERVER_ERROR',/5xx/],['ACCESS_FORBIDDEN',/403/],['ACCESS_DENIED',/401/],
+  ] as const){
+    assert.match(describeIndex('/vpn',{verdict:'FAIL',pageFetchState:state}).issue,pattern);
+  }
+  const known=describeIndex('/vpn',{verdict:'NEUTRAL',coverageState:'Crawled - currently not indexed',
+    sitemap:[GSC_ORIGIN+'/sitemap.xml','https://private.example/secret'],
+    referringUrls:['https://private.example/secret'],crawledAs:'MOBILE'});
+  assert.equal(known.discovery,'sitemap-reported');
+  assert.equal(known.referrersReported,true);
+  assert.equal(known.crawler,'MOBILE');
+  assert.ok(!JSON.stringify(known).includes('private.example'));
+  const summary=formatIndexAudit([known,unknown]);
+  assert.match(summary,/Ручные меры и безопасность: не проверены/);
+  assert.match(summary,/Индексация: 0\/2/);
+  assert.match(summary,/sitemap-reported/);
+  assert.ok(!summary.includes('private.example'));
+});
