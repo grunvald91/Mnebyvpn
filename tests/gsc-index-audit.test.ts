@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {generateKeyPairSync} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {assertIndexAuditComplete,describeIndex,formatIndexAudit,inspectPublicPages} from '../scripts/gsc-index-audit.ts';
+import {canonicalIndexedCount,assertIndexAuditComplete,describeIndex,formatIndexAudit,inspectPublicPages} from '../scripts/gsc-index-audit.ts';
 import {GSC_ORIGIN} from '../scripts/gsc-weekly-report.ts';
 import {PUBLIC_SEO_PATHS,renderSitemap} from '../apps/web/src/seo-core.ts';
 
@@ -132,5 +132,11 @@ test('Google discovery diagnostics distinguish unknown, redirects and actual fet
   assert.match(summary,/Ручные меры и безопасность: не проверены/);
   assert.match(summary,/Индексация: 0\/2/);
   assert.match(summary,/sitemap-reported/);
+  assert.equal(canonicalIndexedCount([
+    describeIndex('/vpn',{verdict:'PASS',googleCanonical:GSC_ORIGIN+'/vpn'}),
+    describeIndex('/vpn',{verdict:'PASS',googleCanonical:GSC_ORIGIN+'/'}),
+    describeIndex('/vpn',{verdict:'PASS'}),
+  ]),1);
+  assert.doesNotMatch(describeIndex('/vpn',{verdict:'FAIL',coverageState:'Crawled as duplicate'}).issue,/пока не индексировал/);
   assert.ok(!summary.includes('private.example'));
 });
