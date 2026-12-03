@@ -1,0 +1,35 @@
+name: MNEBYVPN daily private brand visibility
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/gsc-daily-private-brand.yml'
+      - 'scripts/gsc-brand-report.ts'
+      - 'tests/gsc-brand-report.test.ts'
+  workflow_dispatch:
+  schedule:
+    - cron: '47 5 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: mnebyvpn-gsc-private-brand
+  cancel-in-progress: false
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Test brand report contracts without secrets
+        run: node --experimental-strip-types --test tests/gsc-brand-report.test.ts
+      - name: Send exact-brand metrics privately
+        env:
+          GSC_SERVICE_ACCOUNT_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+          GSC_SITE_URL: ${{ vars.GSC_SITE_URL || 'sc-domain:mnebyvpn.site' }}
+          GSC_TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_TOKEN_BOT }}
+        run: node --experimental-strip-types scripts/gsc-brand-report.ts
