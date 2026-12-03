@@ -191,11 +191,39 @@ export async function resolvePersonalDnsWithSettlement(
   reserve:DnsQueryReserve,finish:DnsQueryFinish,
   mapped:DnsResolver,direct:DnsResolver,
   signal?:AbortSignal,
+  meterAll=false,
+  trialStillActive?:()=>Promise<boolean>,
 ):Promise<Uint8Array>{
   const label=parsePersonalDoTHostname(tlsSni);
   if(!label)throw Error('Unknown DoT identity');
   const question=parseDnsQuestion(dnsWire);
   if(signal?.aborted)throw Error('DNS request aborted');
+  // Trial quota counts accepted valid DNS requests, not only answers.
+  // Reuse the same cross-region reserve/settle transaction; charge before
+  // classification or resolution, so upstream failures/cache hits count too.
+  if(meterAll){
+    const id=randomUUID();
+    let charged=false;
+    try{
+      if(await reserve(label,id)!=='RESERVED')return servfailDnsResponse(dnsWire);
+      charged=await finish(id,true)==='SETTLED';
+      if(!charged)return servfailDnsResponse(dnsWire);
+      if(signal?.aborted)throw Error('DNS request aborted');
+      const route=await classify(question);
+      if(route!=='direct'&&route!=='premium')return servfailDnsResponse(dnsWire);
+      const result=await (route==='direct'?direct:mapped)(dnsWire,signal);
+      if(signal?.aborted)throw Error('DNS request aborted');
+      if(!dnsResponseMatchesQuestion(dnsWire,result))return servfailDnsResponse(dnsWire);
+      if(trialStillActive&&!await trialStillActive())return servfailDnsResponse(dnsWire);
+      if(signal?.aborted)throw Error('DNS request aborted');
+      return result;
+    }catch{
+      if(signal?.aborted)throw Error('DNS request aborted');
+      return servfailDnsResponse(dnsWire);
+    }finally{
+      if(!charged){try{await finish(id,false);}catch{/* hold expiry */}}
+    }
+  }
   let route:DnsRoute;
   try{route=await classify(question);}
   catch{return servfailDnsResponse(dnsWire);}
