@@ -1,0 +1,28 @@
+name: MNEBYVPN live public SEO rendering audit
+on:
+  push:
+    paths:
+      - '.github/workflows/seo-live-render-audit.yml'
+      - 'scripts/seo-live-render-audit.mjs'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * *'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Install pinned browser test dependency
+        run: |
+          npm install --no-save --ignore-scripts --package-lock=false playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Check production HTML with and without JavaScript
+        run: node scripts/seo-live-render-audit.mjs
