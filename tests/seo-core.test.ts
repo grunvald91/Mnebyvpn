@@ -67,17 +67,19 @@ test('homepage visibly associates Cyrillic brand spellings with its canonical si
   const home=readFileSync(new URL('../apps/web/public/index.html',import.meta.url),'utf8');
   const head=home.split('</head>')[0];
   const body=home.split('</head>')[1] ?? '';
-  assert.match(head,/<title>Мне бы VPN \(Мне бы ВПН\) — VPN и Smart DNS \| MNEBYVPN<\/title>/);
+  assert.match(head,/<title>MNEBYVPN — официальный сайт \| VPN, Smart DNS и Telegram-прокси<\/title>/);
   assert.match(head,/<meta name="description" content="[^"]*Мне бы VPN[^"]*Мне бы ВПН[^"]*">/);
   const raw=head.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)?.[1];
   assert.ok(raw,'homepage JSON-LD must be present');
   const graph=JSON.parse(raw)['@graph'];
   for(const type of ['Organization','WebSite']){
     const item=graph.find((entry:{'@type':string})=>entry['@type']===type);
-    assert.equal(item?.name,'Мне бы VPN');
-    assert.deepEqual(item?.alternateName,['Мне бы ВПН','МНЕБЫВПН','MNEBYVPN']);
+    assert.equal(item?.name,'MNEBYVPN');
+    assert.deepEqual(item?.alternateName,['Мне бы VPN','Мне бы ВПН','МНЕБЫВПН']);
     assert.equal(item?.url,origin+'/');
   }
+  assert.match(head,/<meta property="og:site_name" content="MNEBYVPN">/);
+  assert.match(body,/<nav class="journey-guide-links"[^>]*>[\s\S]*?<p>MNEBYVPN[^<]*MNEBYDNS[^<]*<\/p>/);
   for(const query of ['Мне бы VPN','Мне бы ВПН','мнебывпн','мне бы впн сайт'])
     assert.ok(body.includes(query),'missing Russian brand query: '+query);
   assert.match(body,/<p class="hero-lead">«Мне бы VPN»/);
