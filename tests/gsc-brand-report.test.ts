@@ -32,6 +32,14 @@ test('missing data is not zero; malformed metrics fail closed',()=>{
   const report=formatBrandReport({period,rows:[{label:'MNEBYVPN',property:null,home:null}]});
   assert.match(report,/Цель не измерена/);
   assert.match(report,/нет строки ≠ ноль показов/);
+  const almost={impressions:4,clicks:1,position:1.25,ctr:0.25};
+  const mixed=formatBrandReport({period,rows:[
+    {label:'MNEBYVPN',property:almost,home:almost},
+    {label:'MNEBYDNS',property:null,home:null},
+  ]});
+  assert.match(mixed,/Цель пока не достигнута/);
+  assert.doesNotMatch(mixed,/Цель не измерена/);
+  assert.doesNotMatch(mixed,/Ориентир достигнут/);
 });
 test('read-only report isolates home and domain; never includes API query keys',async()=>{
   const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
