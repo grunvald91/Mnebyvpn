@@ -21,7 +21,7 @@ async function check(mode,js,ua){
     const response=await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:30000});
     assert.equal(response?.status(),200);
     assert.equal(page.url(),origin+'/');
-    assert.doesNotMatch(response.headers()['x-robots-tag']||'',/\bnoindex\b/i);
+    assert.doesNotMatch(response.headers()['x-robots-tag']||'',/\b(noindex|none)\b/i);
     if(js)await page.waitForFunction(()=>document.body.classList.contains('journey-active')&&
       document.body.dataset.journeyView==='plans',undefined,{timeout:20000});
     else await page.waitForLoadState('load',{timeout:20000});
@@ -45,9 +45,13 @@ async function check(mode,js,ua){
         try{return JSON.parse(s.textContent)['@graph']||[];}catch{return [];}
       }).filter(x=>x['@type']==='WebSite').map(x=>[x.name,...(Array.isArray(x.alternateName)?x.alternateName:[])]);
       return {canonical:[...document.querySelectorAll('link[rel=canonical]')].map(e=>e.href),
+        title:document.title,
+        description:document.querySelector('meta[name=description]')?.content||'',
+        siteNames:names,
+        visibleGuideLabels:[...new Set([...document.querySelectorAll('main a[href]')].filter(a=>visible(a)&&guides.includes(new URL(a.href).pathname)&&new URL(a.href).origin===origin).map(a=>new URL(a.href).pathname+' '+a.textContent.trim()))].sort(),
         noindex:[...document.querySelectorAll('meta[name=robots],meta[name=googlebot]')].some(e=>/\b(noindex|none)\b/i.test(e.content)),
         titleBrand:document.title.includes('MNEBYVPN'),
-        headings:headings.map(h=>({id:h.id,hasText:!!h.text})),
+        headings:headings.map(h=>({id:h.id,text:h.text,hasText:!!h.text})),
         links:[...new Set(links)].sort(),
         hasSiteName:names.length===1&&names[0].includes('MNEBYVPN')};
     },{guides,origin});
@@ -55,6 +59,7 @@ async function check(mode,js,ua){
     assert.deepEqual(result.canonical,[origin+'/']);
     assert.equal(result.noindex,false);
     assert.equal(result.titleBrand,true);
+    assert.ok(result.description.trim(),'Missing description');
     assert.equal(result.hasSiteName,true);
     assert.equal(result.headings.length,1);
     assert.equal(result.headings[0].hasText,true);
@@ -68,5 +73,8 @@ try{
   const bot=await check('BOT_UA_SIMULATION',true,botUA);
   assert.deepEqual(bot,mobile,'Bot UA and ordinary mobile browser must expose equivalent SEO signals');
   assert.deepEqual(fallback.links,mobile.links);
+  assert.equal(fallback.title,mobile.title);
+  assert.equal(fallback.description,mobile.description);
+  assert.deepEqual(fallback.siteNames,mobile.siteNames);
   console.log('LIVE_RENDER_AUDIT=PASS; GOOGLE_WRS_VERIFIED=false');
 }finally{await browser.close();}
