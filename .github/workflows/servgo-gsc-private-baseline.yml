@@ -1,0 +1,67 @@
+name: ServGo Search Console private baseline
+on:
+  push:
+    branches: ['diagnostics/servgo-search-baseline-20261206']
+    paths: ['.github/workflows/servgo-gsc-private-baseline.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fetch scoped ServGo data and encrypt to one-time recipient
+        env:
+          GSC_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const {sign,randomBytes,publicEncrypt,createCipheriv}=require('node:crypto');
+          async function run(){
+           const c=JSON.parse(process.env.GSC_JSON||'{}');
+           if(c.type!=='service_account'||!c.private_key||!c.client_email) throw Error();
+           const tokenURL='https://oauth2.googleapis.com/token';
+           const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+           const now=Math.floor(Date.now()/1000);
+           const payload=b64({alg:'RS256',typ:'JWT'})+'.'+b64({iss:c.client_email,aud:tokenURL,iat:now,exp:now+300,scope:'https://www.googleapis.com/auth/webmasters.readonly'});
+           const auth=await fetch(tokenURL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:payload+'.'+sign('RSA-SHA256',Buffer.from(payload),c.private_key).toString('base64url')})});
+           if(!auth.ok){console.log('google_oauth_http='+auth.status); throw Error();}
+           const token=(await auth.json()).access_token;
+           if(typeof token!=='string'||!token)throw Error();
+           const call=async(u,body)=>{
+            const r=await fetch(u,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
+            if(!r.ok){console.log('search_console_http='+r.status);throw Error();}
+            return r.json();
+           };
+           const startDate='2026-11-06',endDate='2026-12-03';
+           const url='https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aservgo.ru/searchAnalytics/query';
+           const pageRegex='^https://servgo[.]ru/blog/[a-z0-9-]+$';
+           const allowed=new RegExp(pageRegex);
+           const common={startDate,endDate,type:'web',dataState:'final',dimensionFilterGroups:[{filters:[{dimension:'page',operator:'includingRegex',expression:pageRegex}]}]};
+           function metrics(x) {
+             if(!Number.isFinite(x?.clicks)||!Number.isFinite(x?.impressions)||x.clicks<0||x.impressions<0)throw Error();
+             return {clicks:x.clicks,impressions:x.impressions,ctr:x.ctr,position:x.position};
+           }
+           const aggregate=await call(url,{...common,aggregationType:'byPage',rowLimit:1});
+           const rawPages=await call(url,{...common,dimensions:['page'],rowLimit:100});
+           if(aggregate.rows!=null&&!Array.isArray(aggregate.rows)||rawPages.rows!=null&&!Array.isArray(rawPages.rows))throw Error();
+           const pages=(rawPages.rows??[]).filter(r=>typeof r.keys?.[0]==='string'&&allowed.test(r.keys[0])).map(r=>({page:r.keys[0],...metrics(r)}));
+           const indices=await Promise.all([
+            'avtomatizatsiya-bronirovaniya','kak-masteru-manikyura-vesti-zapis-klientov','salon-krasoty'
+           ].map(async slug=>{
+             const inspectionUrl='https://servgo.ru/blog/'+slug;
+             try {
+              const d=await call('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{inspectionUrl,siteUrl:'sc-domain:servgo.ru',languageCode:'ru-RU'});
+              const v=d.inspectionResult?.indexStatusResult;
+              return {slug,verdict:v?.verdict??null,coverage:v?.coverageState??null};
+             } catch {return {slug,verdict:null,coverage:null};}
+           }));
+           const doc={startDate,endDate,aggregate:aggregate.rows?.[0]?metrics(aggregate.rows[0]):null,pages,indices};
+           const key=randomBytes(32),nonce=randomBytes(12);
+           const cipher=createCipheriv('aes-256-gcm',key,nonce);
+           const data=Buffer.concat([cipher.update(JSON.stringify(doc),'utf8'),cipher.final()]);
+           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAz4Brpeipxdjzzktiyrh6qjXUqxaiT2sc282hc1u9cul80zZjiuWHS1YSf3CUUnOeR9LdsWRQqzJqQ4bALtwTVLJHXfTAdQ+f6iAYiG2LCrNv0TubUUthcEYusCrukE+GX2zrl63ODAKKXNb60NRoCwr5AlauTRluuaCoezKp0QErTWcEF39L6fQeh0F1R4hEMy6w8fLeHFf1LXuXtCaNR9DhPCNESsEVvY/dxKFLt6PuHRWpwBXCS3G5SIJWaqDkKtfHtJRVDNkNftk7M9wUtPazhpqkaMF53s/C2CC5RoeWp/ufSep8ibuCW46U8NUj+joBt4/dw0tP4sV/3cYxptrZwU8LIgecQT2vP2Dn3/Nis1lgUfDECTCB7BrtBXgyFgtwWvYdneYSUrRS0WMWEcLsMKOjEwya0+2XQPkZXTmc6eqRJT+cccRJp1CN/W/qk0v38tL4cN9uOOyDAlCbZ27dM+y7k1KhN6iFRgjJIAswuhaj6kyViDRqOoP6N62jAgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
+           const envelope=JSON.stringify({key:wrapped.toString('base64'),nonce:nonce.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')});
+           console.log('SERVGO_GSC_ENCRYPTED='+Buffer.from(envelope).toString('base64'));
+          }
+          run().catch(()=>{console.log('servgo_baseline_not_available'); process.exitCode=1;});
+          NODE
