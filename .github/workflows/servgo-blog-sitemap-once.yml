@@ -49,7 +49,8 @@ jobs:
            const bytes=await page.text();
            if(bytes.length>250000||!/\<urlset(?:\s|\>)/i.test(bytes))throw Error();
            const entries=[...bytes.matchAll(/<loc>\s*([^<>]+)\s*<\/loc>/gi)].map(x=>x[1].trim());
-           if(entries.length<3||entries.some(x=>!/^https:\/\/servgo\.ru\/blog\/[a-z0-9-]+$/.test(x)))throw Error();
+           const articleURLs=entries.filter(x=>x!=='https://servgo.ru/blog');
+           if(articleURLs.length<3||articleURLs.some(x=>!/^https:\/\/servgo\.ru\/blog\/[a-z0-9-]+$/.test(x))) { console.log('public_blog_sitemap_shape_unexpected');throw Error(); }
            console.log('public_blog_sitemap_verified_urls='+entries.length);
            const targetURL=base+'/'+encodeURIComponent(sitemap);
            const update=await request(targetURL,{method:'PUT'});
