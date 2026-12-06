@@ -1,0 +1,61 @@
+name: ServGo Search Console access probe
+on:
+  push:
+    branches: ['diagnostics/servgo-gsc-20261206']
+    paths: ['.github/workflows/servgo-gsc-access-probe.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Google authorization and read-only access to servgo.ru
+        env:
+          GSC_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { sign } = require('node:crypto');
+          const tokenURL = 'https://oauth2.googleapis.com/token';
+          async function run() {
+            const credential = JSON.parse(process.env.GSC_JSON || '{}');
+            if (credential.type !== 'service_account' || !credential.client_email || !credential.private_key) {
+              console.log('gsc_credential_missing_or_invalid'); process.exitCode = 1; return;
+            }
+            const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+            const now = Math.floor(Date.now()/1000);
+            const claims = b64({alg:'RS256',typ:'JWT'}) + '.' + b64({
+              iss: credential.client_email, aud: tokenURL, iat: now, exp: now + 300,
+              scope: 'https://www.googleapis.com/auth/webmasters.readonly'
+            });
+            const jwt = claims + '.' + sign('RSA-SHA256', Buffer.from(claims), credential.private_key).toString('base64url');
+            const auth = await fetch(tokenURL, {method:'POST', redirect:'error', signal:AbortSignal.timeout(20000),
+              body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:jwt})});
+            console.log('google_oauth_http=' + auth.status);
+            if (!auth.ok) { process.exitCode = 1; return; }
+            const token = (await auth.json()).access_token;
+            if (typeof token !== 'string' || !token) { process.exitCode = 1; return; }
+            const headers = {authorization:'Bearer ' + token,'content-type':'application/json'};
+            const request = (url, opts={}) => fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(20000),...opts});
+            const base = 'https://www.googleapis.com/webmasters/v3/sites/';
+            const props = ['sc-domain:servgo.ru','https://servgo.ru/'];
+            let allowed = false;
+            for (const [i,property] of props.entries()) {
+              const url = base + encodeURIComponent(property);
+              const site = await request(url);
+              console.log('servgo_property_' + i + '_http=' + site.status);
+              await site.body?.cancel();
+              if (!site.ok) continue;
+              const day = (delta) => new Date(Date.now() - delta*86400000).toISOString().slice(0,10);
+              const stats = await request(url+'/searchAnalytics/query',{method:'POST',body:JSON.stringify({
+                startDate:day(31),endDate:day(4),dimensions:['page'],rowLimit:1,type:'web',dataState:'final',
+                dimensionFilterGroups:[{filters:[{dimension:'page',operator:'contains',expression:'https://servgo.ru/blog/'}]}]
+              })});
+              console.log('servgo_blog_analytics_http=' + stats.status);
+              await stats.body?.cancel();
+              if (stats.ok) { allowed = true; break; }
+            }
+            if (!allowed) process.exitCode = 1;
+          }
+          run().catch(() => { console.log('gsc_probe_failed'); process.exitCode = 1; });
+          NODE
