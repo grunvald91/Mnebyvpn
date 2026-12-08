@@ -111,15 +111,15 @@ export async function personalDnsTelegramMenu(
     :'\nСчётчик появится после выдачи персонального адреса.';
   const actions:Button[][]=[];
   if(active&&!status.credentialIssued)
-    actions.push([{text:regionalEnabled?'🔑 Получить профиль · Германия':'🔑 Получить персональный адрес и файл iOS',
+    actions.push([{text:'🔑 Для России · Германия — получить',
       callback_data:'dns:issue'}]);
   if(active&&status.credentialIssued&&status.credentialRevision!==null)
-    actions.push([{text:regionalEnabled?'🔄 Заменить профиль · Германия':'🔄 Заменить адрес и получить новый файл',
+    actions.push([{text:'🔄 Для России · Германия — заменить',
       callback_data:'dns:rotate:confirm:'+status.credentialRevision}]);
   const fiRevision=regionalEnabled&&active&&status.credentialIssued
     ?await telegramFinnishDnsRevision(db,telegramUserId):null;
   if(fiRevision!==null)
-    actions.push([{text:fiRevision===0?'🔑 Получить профиль · Финляндия':'🔄 Заменить профиль · Финляндия',
+    actions.push([{text:fiRevision===0?'🔑 Для России · Финляндия — получить':'🔄 Для России · Финляндия — заменить',
       callback_data:'dns:fi:'+(fiRevision===0?'execute':'confirm')+':'+fiRevision}]);
   actions.push(...buy,[{text:'🔁 Обновить статус',callback_data:'nav:dns'}],...guideButtons);
   return message(headline+'\n\n'+
@@ -127,6 +127,7 @@ export async function personalDnsTelegramMenu(
       active?'Подписка активна.':'Платные маршруты сейчас неактивны.')+
     '\nДействует до: '+date+counters+
     (fiRevision!==null?'\nГермания и Финляндия расходуют общий лимит этой подписки. Если одновременно включаете Smart DNS и VPN, выбирайте одну страну: Финляндия с Финляндией, Германия с Германией.':'')+
+    (active&&!exhausted?'\n\nБеларусь: готовим отдельный профиль «Германия (напрямую)». Пока он недоступен.':'')+
     (status.credentialIssued
       ?'\n\nАдрес уже выдавался. В базе хранится только его хэш. Сохраните файл; при потере замените персональный адрес.':''),
     actions);
