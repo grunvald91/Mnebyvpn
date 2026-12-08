@@ -16,14 +16,13 @@ import {
 } from './personal-dot-gateway-core.ts';
 import {parsePersonalDoTHostname} from './personal-dot-identity.ts';
 import {resolveOwnerDnsMessage,type OwnerDnsStatus} from './owner-dns-access.ts';
+import {belarusPersonalDnsDigest,createBelarusPersonalResolver} from './belarus-personal-dot.ts';
 
 const MAX_DNS=16384;
 const MAX_QUEUE=32;
 const MAX_BUFFER=(MAX_DNS+2)*MAX_QUEUE;
 const MAX_IN_FLIGHT=8;
 const MAX_CREDENTIAL_CONNECTIONS=16;
-const TEST_HOST_A='aaaaaaaaaaaa.dns.mnebyvpn.site';
-const TEST_HOST_B='bbbbbbbbbbbb.dns.mnebyvpn.site';
 const MAX_AUTH_CACHE=4096;
 const AUTH_RECHECK_MS=60000;
 const AUTH_OUTAGE_GRACE_MS=90000;
@@ -139,7 +138,24 @@ export interface PersonalDotListenerOptions {
   now?:()=>number;
 }
 
+type BelarusDotListenerOptions=Pick<PersonalDotListenerOptions,'key'|'cert'|'now'|'queryTimeoutMs'>
+  & Parameters<typeof createBelarusPersonalResolver>[0];
+
+/** Separate socket/cert and independent credential namespace. Never attach a
+ * BY credential to the legacy resolver or enable this from a legacy flag. */
+export function createBelarusDotListener(o:BelarusDotListenerOptions):TlsServer{
+  return createBoundedDotListener({mode:'by',options:o});
+}
 export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServer{
+  return createBoundedDotListener({mode:'legacy',options:o});
+}
+function createBoundedDotListener(input:
+  {mode:'legacy';options:PersonalDotListenerOptions}
+  |{mode:'by';options:BelarusDotListenerOptions}):TlsServer{
+  const o=input.options;
+  const legacy=input.mode==='legacy'?input.options:null;
+  const belarusResolver=input.mode==='by'?createBelarusPersonalResolver(input.options):null;
+  const zone=legacy?'dns.mnebyvpn.site':'by.mnebyvpn.site';
   const timeout=o.queryTimeoutMs??2500;
   if(!Number.isSafeInteger(timeout)||timeout<100||timeout>10000)
     throw Error('Invalid query deadline');
@@ -147,8 +163,8 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
   // Checking two hard-coded sample SNI names is insufficient: a certificate
   // listing only those exact SANs would pass but fail for real subscriber keys.
   const hasWildcard=cert.subjectAltName?.split(', ').some(
-    san=>san.trim()==='DNS:*.dns.mnebyvpn.site');
-  if(!hasWildcard||!cert.checkHost(TEST_HOST_A)||!cert.checkHost(TEST_HOST_B))
+    san=>san.trim()==='DNS:*.'+zone);
+  if(!hasWildcard||!cert.checkHost('aaaaaaaaaaaa.'+zone)||!cert.checkHost('bbbbbbbbbbbb.'+zone))
     throw Error('TLS certificate must contain the personal DNS wildcard SAN');
   const now=o.now??Date.now;
   // Positive-only 60s identity cache: avoid a DB existence check on every DNS
@@ -172,12 +188,14 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
     requestCert:false,
   },socket=>{
     const name=socket.servername||'';
-    const label=parsePersonalDoTHostname(name);
-    if(!label){socket.destroy();return;}
-    const digest=createHash('sha256').update(label).digest('hex');
-    const connected=credentialConnections.get(digest)??0;
+    const label=legacy?parsePersonalDoTHostname(name):null;
+    const digest=legacy?(label?createHash('sha256').update(label).digest('hex'):null)
+      :belarusPersonalDnsDigest(name);
+    if(!digest){socket.destroy();return;}
+    const credential=digest;
+    const connected=credentialConnections.get(credential)??0;
     if(connected>=MAX_CREDENTIAL_CONNECTIONS){socket.destroy();return;}
-    credentialConnections.set(digest,connected+1);
+    credentialConnections.set(credential,connected+1);
     const activeSignals=new Set<AbortController>();
     type AuthResult={ok:boolean;offlineDirectOnly:boolean};
     let buffer=Buffer.alloc(0),inFlight=0,closed=false;
@@ -190,25 +208,26 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
       closed=true;pending.length=0;buffer=Buffer.alloc(0);
       for(const controller of activeSignals)controller.abort();
       activeSignals.clear();
-      const count=credentialConnections.get(digest)??1;
-      if(count<=1)credentialConnections.delete(digest);
-      else credentialConnections.set(digest,count-1);
+      const count=credentialConnections.get(credential)??1;
+      if(count<=1)credentialConnections.delete(credential);
+      else credentialConnections.set(credential,count-1);
       socket.destroy();
     };
     socket.setTimeout(300000,stop);
     socket.on('error',stop);
     socket.on('close',stop);
     async function verifyAuth(current:number):Promise<AuthResult>{
-      if(ownerLink===undefined&&o.ownerLinkStatus){
+      if(!legacy||!label){stop();return{ok:false,offlineDirectOnly:false};}
+      if(ownerLink===undefined&&legacy.ownerLinkStatus){
         // Probe once per TLS connection for regular customer identities.
         // A failed lookup cannot fall through to an unmetered route.
-        const status=await o.ownerLinkStatus(label!);
+        const status=await legacy.ownerLinkStatus(label);
         if(status!=='UNKNOWN'&&status!=='ALLOWED'&&status!=='ALLOWED_SMART_DNS'){
           stop();return{ok:false,offlineDirectOnly:false};
         }
         ownerLink=status==='ALLOWED'||status==='ALLOWED_SMART_DNS';
       }
-      const verifiedAt=authCache.get(digest);
+      const verifiedAt=authCache.get(credential);
       // Auth-cache hits skip only the credential existence check. Premium
       // DNS messages still reserve and settle quota individually below.
       if(ownerLink){
@@ -217,20 +236,20 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
       }
       if(verifiedAt!==undefined&&current>=verifiedAt&&
          current-verifiedAt<AUTH_RECHECK_MS){
-        authCache.delete(digest);
-        authCache.set(digest,verifiedAt); // LRU touch, not sliding TTL
+        authCache.delete(credential);
+        authCache.set(credential,verifiedAt); // LRU touch, not sliding TTL
         return{ok:true,offlineDirectOnly:false};
       }
       try{
         // All connections, including direct routes, must initially be
         // recognized. Failed/revoked identities are NEVER cached.
-        const {rows}=await o.db.query(
+        const {rows}=await legacy.db.query(
           'SELECT recognize_personal_dns_credential($1) AS known',[label]);
         if(rows.length!==1||rows[0].known!==true){
-          authCache.delete(digest);stop();return{ok:false,offlineDirectOnly:false};
+          authCache.delete(credential);stop();return{ok:false,offlineDirectOnly:false};
         }
-        authCache.delete(digest);
-        authCache.set(digest,current);
+        authCache.delete(credential);
+        authCache.set(credential,current);
         trim(authCache);
         return{ok:true,offlineDirectOnly:false};
       }catch{
@@ -238,7 +257,7 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
         // never paid/mapped answers during an authorization DB outage.
         if(verifiedAt===undefined||current<verifiedAt||
            current-verifiedAt>=AUTH_OUTAGE_GRACE_MS){
-          authCache.delete(digest);stop();return{ok:false,offlineDirectOnly:false};
+          authCache.delete(credential);stop();return{ok:false,offlineDirectOnly:false};
         }
         return{ok:true,offlineDirectOnly:true};
       }
@@ -250,42 +269,45 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
       }
       return authCheck;
     }
+    async function resolveLegacy(request:Buffer,offlineDirectOnly:boolean,signal:AbortSignal):Promise<Uint8Array>{
+      if(!legacy||!label)return servfailDnsResponse(request);
+      if(ownerLink&&legacy.ownerLinkStatus)
+        return resolveOwnerDnsMessage(label,request,legacy.ownerLinkStatus,legacy.classify,legacy.mapped,legacy.direct,signal);
+      if(offlineDirectOnly){
+        // Recent recognition permits ordinary DNS during a short DB outage,
+        // never an unmetered origin address for a premium domain.
+        try{
+          if(await legacy.classify(parseDnsQuestion(request))==='direct')
+            return legacy.direct(request,signal);
+        }catch{/* an unknown policy is never a safe direct route */}
+        return servfailDnsResponse(request);
+      }
+      return resolvePersonalDnsWithSettlement(name,request,legacy.classify,
+        async(token,id)=>{
+          const r=await legacy.db.query(
+            'SELECT reserve_personal_dns_query($1,$2::uuid) AS verdict',[token,id]);
+          return String(r.rows[0]?.verdict??'DENY_UNKNOWN');
+        },
+        async(id,success)=>{
+          const r=await legacy.db.query(
+            'SELECT finish_personal_dns_query($1::uuid,$2) AS verdict',[id,success]);
+          return String(r.rows[0]?.verdict??'DENY_UNKNOWN');
+        },legacy.mapped,legacy.direct,signal);
+    }
     async function processRequest(request:Buffer,current:number):Promise<void>{
       try{
-        const auth=await ensureAuthorized(current);
+        // BY has no legacy recognition cache or authorized-origin grace.
+        // Its own resolver makes scoped admission checks before and after each query.
+        const auth=legacy?await ensureAuthorized(current):{ok:true,offlineDirectOnly:false};
         if(closed||!auth.ok)return;
-        const offlineDirectOnly=auth.offlineDirectOnly;
         let deadline:NodeJS.Timeout|undefined;
         const controller=new AbortController();
         activeSignals.add(controller);
         let answer:Uint8Array;
         try{
-          // A recently recognized subscriber may resolve ordinary domains
-          // during a temporary recognition outage, but must never receive
-          // an unmetered origin IP for a premium domain.
-          const work=ownerLink&&o.ownerLinkStatus
-            ?resolveOwnerDnsMessage(label!,request,o.ownerLinkStatus,o.classify,o.mapped,o.direct,controller.signal)
-            :offlineDirectOnly
-            ?(async()=>{
-              try{
-                const route=await o.classify(parseDnsQuestion(request));
-                if(route==='direct')return o.direct(request,controller.signal);
-              }catch{/* unknown policy is never a safe direct route */}
-              return servfailDnsResponse(request);
-            })()
-            :resolvePersonalDnsWithSettlement(name,request,o.classify,
-              async(token,id)=>{
-                const r=await o.db.query(
-                  'SELECT reserve_personal_dns_query($1,$2::uuid) AS verdict',
-                  [token,id]);
-                return String(r.rows[0]?.verdict??'DENY_UNKNOWN');
-              },
-              async(id,success)=>{
-                const r=await o.db.query(
-                  'SELECT finish_personal_dns_query($1::uuid,$2) AS verdict',
-                  [id,success]);
-                return String(r.rows[0]?.verdict??'DENY_UNKNOWN');
-              },o.mapped,o.direct,controller.signal);
+          const work=belarusResolver
+            ?belarusResolver(name,request,controller.signal)
+            :resolveLegacy(request,auth.offlineDirectOnly,controller.signal);
           answer=await Promise.race([
             work,
             new Promise<never>((_,reject)=>{
@@ -327,13 +349,13 @@ export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServe
         // Per-secret token bucket limits abuse even behind a shared
         // loopback reverse proxy (where source IP is not the handset IP).
         const current=now();
-        const prev=labelRates.get(digest);
+        const prev=labelRates.get(credential);
         const available=Math.min(LABEL_BURST,
           (prev?.tokens??LABEL_BURST)+
             Math.max(0,current-(prev?.last??current))*LABEL_RATE_PER_SEC/1000);
         if(available<1){stop();return;}
-        labelRates.delete(digest);
-        labelRates.set(digest,{tokens:available-1,last:current});
+        labelRates.delete(credential);
+        labelRates.set(credential,{tokens:available-1,last:current});
         trim(labelRates);
         inFlight++;
         void processRequest(request,current);

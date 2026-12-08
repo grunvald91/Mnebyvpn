@@ -211,7 +211,7 @@ function renderPersonalDnsBox(item,hostname,xml,opts={}){
   const apple=opts.isApple??isAppleDevice();
   const hasCreds=Boolean(hostname||xml);
   const country=opts.country==='FI'?'FI':'DE';
-  box.append(node('h4','',(hasCreds?'✅ Smart DNS · ':'🧭 Smart DNS · ')+(country==='FI'?'Финляндия':'Германия')));
+  box.append(node('h4','',(hasCreds?'✅ Smart DNS · Для России · ':'🧭 Smart DNS · Для России · ')+(country==='FI'?'Финляндия':'Германия')));
   if(xml){
     const dl=node('button','button button-primary setup-button',
       apple?'⬇️ Скачать профиль Apple (.mobileconfig)':'Скачать профиль для iPhone / Mac (.mobileconfig)');
@@ -257,9 +257,10 @@ function renderPersonalDnsBox(item,hostname,xml,opts={}){
   }
   item.append(box);
   if(country==='DE'&&opts.entitlementId){
+    box.append(node('p','','Беларусь: готовим отдельный профиль «Германия (напрямую)». Пока он недоступен.'));
     box.append(node('p','','Если Smart DNS и VPN включены одновременно, выбирайте одну страну для обеих услуг: Германия с Германией, Финляндия с Финляндией. Иначе возможны проблемы с подключением и загрузкой сервисов.'));
     const fiBox=node('section','dns-country-fi');
-    const fiButton=node('button','button button-secondary setup-button','Получить профиль · Финляндия');
+    const fiButton=node('button','button button-secondary setup-button','Для России · Финляндия — получить');
     fiButton.type='button';
     fiButton.hidden=true;
     fiButton.addEventListener('click',()=>downloadAppleDnsProfile(opts.entitlementId,fiButton,fiBox,'FI'));
@@ -268,7 +269,7 @@ function renderPersonalDnsBox(item,hostname,xml,opts={}){
     api('/api/dns/apple/status?entitlementId='+encodeURIComponent(opts.entitlementId)+'&country=FI').then(status=>{
       if(status.revoked||!fiBox.isConnected)return;
       fiButton.hidden=status.issued;
-      fiButton.textContent='Получить профиль · Финляндия';
+      fiButton.textContent='Для России · Финляндия — получить';
       const fi=readCachedPersonalDns(opts.entitlementId,'FI');
       if(status.issued&&fi?.revision===status.revision)
         renderPersonalDnsBox(fiBox,fi.hostname,fi.mobileconfig,{entitlementId:opts.entitlementId,issued:true,country:'FI'});
@@ -577,7 +578,7 @@ function renderAccess(accesses) {
     if(a.product==='smart_dns'&&a.state==='ACTIVE'&&
        a.secondsRemaining!==null&&a.secondsRemaining>0&&
        (state.personalDnsEnabled||state.appleDnsProfileEnabled)){
-      const apple=node('button','button button-secondary setup-button','Получить профиль · Германия');
+      const apple=node('button','button button-secondary setup-button','Для России · Германия — получить');
       apple.type='button';
       apple.addEventListener('click',()=>downloadAppleDnsProfile(a.id,apple,item));
       item.append(apple,node('p','','Персональный конфиг для iPhone / iPad / macOS и DoT-адрес для Android и роутера. Повторный выпуск заменит прежний адрес выбранной страны на всех устройствах.'));
