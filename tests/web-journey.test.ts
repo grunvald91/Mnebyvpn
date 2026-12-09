@@ -477,3 +477,15 @@ test('trial chooser stays disabled with no authorized trial, even if prices are 
   assert.match(art,/trialVpn\.disabled=!trialOpen\|\|!vpnTrialOn/);
   assert.doesNotMatch(art,/trial\.disabled=false/);
 });
+
+
+test('subscriber Smart DNS displays Belarus profile files only when returned by paid issuance',()=>{
+  const app=file('apps/web/public/app.js');
+  const box=app.slice(app.indexOf('function renderPersonalDnsBox'),app.indexOf('const dnsCredInFlight'));
+  assert.match(box,/Smart DNS · Для России · /);
+  assert.match(box,/country==='FI'\?'Финляндия':'Германия'/);
+  assert.match(box,/opts\.belarus\?\.hostname&&opts\.belarus\?\.mobileconfig/);
+  assert.match(box,/Финляндия для Беларуси/);
+  assert.match(box,/Германия для Беларуси/);
+  assert.doesNotMatch(box,/downloadAppleDnsProfile[^\n]*'BY'/);
+});

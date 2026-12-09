@@ -2,15 +2,19 @@
  * The hostname is personal; never log it, cache it publicly or commit it.
  */
 import {randomUUID} from 'node:crypto';
+import {parseBelarusDnsHostname} from './belarus-personal-dot-identity.ts';
 import {parseRegionalPersonalDnsHostname} from './regional-personal-dot-identity.ts';
 
 export function buildPersonalDnsMobileconfig(hostname:string):string{
   const parsed=parseRegionalPersonalDnsHostname(hostname);
-  if(!parsed)throw new Error('Unrecognized personal DoT hostname');
-  const finnish=parsed.countryCode==='FI';
-  const server=parsed.label+(finnish?'.fi':'.dns')+'.mnebyvpn.site';
-  const identifier='site.mnebyvpn.personal-dns'+(finnish?'.fi':'');
-  const country=finnish?'Финляндия':'Германия';
+  const belarus=parseBelarusDnsHostname(hostname);
+  if(!parsed&&!belarus)throw new Error('Unrecognized personal DoT hostname');
+  const finnish=parsed?.countryCode==='FI'||belarus?.route==='BY_DIRECT_FI';
+  const suffix=finnish?'.fi':'.dns';
+  const server=parsed?parsed.label+suffix+'.mnebyvpn.site':hostname;
+  const profileSuffix=belarus?(finnish?'.by.fi':'.by.de'):(finnish?'.fi':'');
+  const identifier='site.mnebyvpn.personal-dns'+profileSuffix;
+  const country=(finnish?'Финляндия':'Германия')+(belarus?' для Беларуси':'');
   const profileId=randomUUID(),dnsId=randomUUID();
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',

@@ -62,6 +62,7 @@ const store=pool?new PgBillingStore(pool):null;
 // Authorization and paid entitlement validation remain mandatory separately.
 const personalDnsReady=process.env.MNEBYDNS_PERSONAL_DOT_ENABLED==='yes';
 const regionalDnsReady=process.env.MNEBYDNS_REGIONAL_DOT_ENABLED==='yes';
+const belarusDnsReady=process.env.MNEBYDNS_BY_CUSTOMER_ISSUANCE_ENABLED==='yes';
 const support=supportConfig();
 const dnsAdminId=dnsAdminOwner();
 const ownerLinkKey=ownerDnsKey(process.env.MNEBYDNS_OWNER_LINK_KEY);
@@ -563,7 +564,7 @@ async function render(id:number,data:string):Promise<ReturnType<typeof msg>>{
       const offers=starPlans.filter(p=>
         approvedPersonalDnsOffer(p)!==null||
         (p.rubMinor!==null&&p.stars!==null&&p.dnsQuotaBytes===null&&p.dnsQuotaQueriesPer30d===1_000_000n));
-      return personalDnsTelegramMenu(pool,id,offers,rubPlans,regionalDnsReady);
+      return personalDnsTelegramMenu(pool,id,offers,rubPlans,regionalDnsReady,belarusDnsReady);
     }
     return dnsStorefrontMenu();
   }
@@ -930,7 +931,7 @@ async function processUpdate(update:any){
       // Paid entitlement and public DNS readiness are independent gates.
       if(!personalDnsReady||!pool)return oneAction(actor,info('nav:dns',actor.id));
       const view=await personalDnsTelegramAction(pool,actor.id,action,hostname=>
-        sendPersonalDnsMobileconfig(actor.id,hostname,outboundBotToken),regionalDnsReady);
+        sendPersonalDnsMobileconfig(actor.id,hostname,outboundBotToken),regionalDnsReady,belarusDnsReady);
       // One-time credential and sendDocument result are private, not editable.
       return {method:'sendMessage',chat_id:actor.id,...view};
     }

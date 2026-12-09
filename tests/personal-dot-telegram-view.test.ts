@@ -11,6 +11,7 @@ test('the regional menu offers two separate profiles with one counter and honors
   const regionalDb={query:async(sql:string)=>{
     calls.push(sql);
     if(sql.includes('telegram_regional_dns_revision'))return {rows:[{revision:'0'}]};
+    if(sql.includes('telegram_belarus_dns_paid'))return {rows:[{paid:true}]};
     if(sql.includes('telegram_issue_regional_dns_credential'))return {rows:[{result:'ISSUED'}]};
     if(sql.includes('personal_dns_query_status'))return {rows:[{
       used_queries:'12',remaining_queries:'999988',allowed_queries:'1000000',
@@ -24,10 +25,12 @@ test('the regional menu offers two separate profiles with one counter and honors
   assert.ok(!calls.some(x=>x.includes('telegram_regional_dns_revision')));
   const view=await personalDnsTelegramMenu(regionalDb,2222,[],[],true);
   assert.match(view.text,/Германия и Финляндия расходуют общий лимит/);
+  assert.doesNotMatch(view.text,/Беларуси/);
   assert.match(view.text,/Финляндия с Финляндией, Германия с Германией/);
   const buttons=view.reply_markup.inline_keyboard.flat();
-  assert.ok(buttons.some(x=>x.text.includes('Германия')&&x.callback_data==='dns:rotate:confirm:1'));
-  assert.ok(buttons.some(x=>x.text.includes('Финляндия')&&x.callback_data==='dns:fi:execute:0'));
+  assert.ok(!buttons.some(x=>x.text.includes('Беларусь')||x.callback_data?.startsWith('dns:by:')));
+  assert.ok(buttons.some(x=>x.text.includes('Для России · Германия')&&x.callback_data==='dns:rotate:confirm:1'));
+  assert.ok(buttons.some(x=>x.text.includes('Для России · Финляндия')&&x.callback_data==='dns:fi:execute:0'));
   const denied=await personalDnsTelegramAction(regionalDb,2222,'dns:fi:execute:0');
   assert.match(denied.text,/Неподдерживаемое/);
   assert.ok(!calls.some(x=>x.includes('telegram_issue_regional_dns_credential')));
@@ -35,6 +38,14 @@ test('the regional menu offers two separate profiles with one counter and honors
   assert.match(delivery.text,/Финляндия/);
   assert.match(delivery.text,/рекомендуем выбрать VPN Финляндия/);
   assert.match(delivery.text,/[a-z0-9]{12}\.fi\.mnebyvpn\.site/);
+  assert.doesNotMatch(delivery.text,/by-[a-z0-9]{12}/);
+  const sent:string[]=[];
+  const withBelarus=await personalDnsTelegramAction(regionalDb,2222,'dns:fi:execute:0',
+    async hostname=>{sent.push(hostname);return true;},true,true);
+  assert.equal(sent.length,2);
+  assert.equal(sent[1],'by-'+sent[0]);
+  assert.match(withBelarus.text,/Финляндия для Беларуси/);
+
 });
 
 test('DNS preview shows four prices and instructions but no purchase buttons',()=>{
@@ -76,6 +87,7 @@ test('DNS purchase buttons come ONLY from approved published tariff entries',asy
     'https://mnebyvpn.site/?product=smart_dns&days=90',
   ]);
   assert.match(view.text,/купить тариф заново/);
+  assert.doesNotMatch(view.text,/Беларусь:/);
   const blocked=await personalDnsTelegramMenu(db,2222,
     published.map(p=>({...p,dnsQuotaQueriesPer30d:42n})));
   assert.equal(blocked.reply_markup.inline_keyboard.flat()

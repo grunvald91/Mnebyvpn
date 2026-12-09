@@ -22,6 +22,19 @@ test('valid iPhone profile contains only the personal TLS DNS, never VPN, MDM or
     assert.throws(()=>buildPersonalDnsMobileconfig(bad));
 });
 
+test('Belarus Apple profiles retain the selected node and use separate profile identifiers',()=>{
+  for(const [name,id,country] of [
+    ['by-bb22cc33dd44.by.mnebyvpn.site','by.de','Германия'],
+    ['by-bb22cc33dd44.fi.mnebyvpn.site','by.fi','Финляндия'],
+  ]){
+    const xml=buildPersonalDnsMobileconfig(name);
+    assert.ok(xml.includes('<key>ServerName</key><string>'+name+'</string>'));
+    assert.ok(xml.includes('site.mnebyvpn.personal-dns.'+id+'</string>'));
+    assert.ok(xml.includes(country+' для Беларуси'));
+  }
+  assert.throws(()=>buildPersonalDnsMobileconfig('by-bb22cc33dd44.fi.mnebyvpn.site\n'));
+});
+
 test('private Telegram file uses actual multipart .mobileconfig upload',async()=>{
   const calls:{url:string;method?:string;mime?:string;filename?:string;data?:string;chat?:string}[]=[];
   const mock=(async(url:string,init?:RequestInit)=>{
