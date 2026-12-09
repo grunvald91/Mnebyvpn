@@ -177,7 +177,7 @@ function saveCachedPersonalDns(id,creds,country='DE'){
   try{
     if(creds?.hostname&&creds?.mobileconfig)
       sessionStorage.setItem(dnsStorageKey(id,country),JSON.stringify({
-        hostname:creds.hostname,mobileconfig:creds.mobileconfig,revision:creds.revision,savedAt:Date.now(),
+        hostname:creds.hostname,mobileconfig:creds.mobileconfig,belarus:creds.belarus,revision:creds.revision,savedAt:Date.now(),
       }));
   }catch{}
 }
@@ -255,9 +255,27 @@ function renderPersonalDnsBox(item,hostname,xml,opts={}){
     rotateBtn.addEventListener('click',()=>void downloadAppleDnsProfile(opts.entitlementId,rotateBtn,item,country));
     box.append(rotateBtn);
   }
+  if(opts.belarus?.hostname&&opts.belarus?.mobileconfig){
+    const by=node('section','dns-country-belarus');
+    by.append(node('h4','',country==='FI'?'🇧🇾 Финляндия для Беларуси':'🇧🇾 Германия для Беларуси'));
+    const address=node('input');
+    address.readOnly=true;
+    address.value=opts.belarus.hostname;
+    address.setAttribute('aria-label','Персональный DoT-адрес для Беларуси');
+    const copy=node('button','button button-secondary','Скопировать DoT');
+    copy.type='button';
+    copy.addEventListener('click',async()=>{
+      try{await navigator.clipboard.writeText(address.value);toast('Адрес для Беларуси скопирован.');}
+      catch{address.focus();address.select();}
+    });
+    const download=node('button','button button-secondary','Скачать профиль Apple для Беларуси');
+    download.type='button';
+    download.addEventListener('click',()=>triggerMobileconfigDownload(opts.belarus.mobileconfig));
+    by.append(address,copy,download);
+    box.append(by);
+  }
   item.append(box);
   if(country==='DE'&&opts.entitlementId){
-    box.append(node('p','','Беларусь: готовим отдельный профиль «Германия (напрямую)». Пока он недоступен.'));
     box.append(node('p','','Если Smart DNS и VPN включены одновременно, выбирайте одну страну для обеих услуг: Германия с Германией, Финляндия с Финляндией. Иначе возможны проблемы с подключением и загрузкой сервисов.'));
     const fiBox=node('section','dns-country-fi');
     const fiButton=node('button','button button-secondary setup-button','Для России · Финляндия — получить');
@@ -272,7 +290,7 @@ function renderPersonalDnsBox(item,hostname,xml,opts={}){
       fiButton.textContent='Для России · Финляндия — получить';
       const fi=readCachedPersonalDns(opts.entitlementId,'FI');
       if(status.issued&&fi?.revision===status.revision)
-        renderPersonalDnsBox(fiBox,fi.hostname,fi.mobileconfig,{entitlementId:opts.entitlementId,issued:true,country:'FI'});
+        renderPersonalDnsBox(fiBox,fi.hostname,fi.mobileconfig,{entitlementId:opts.entitlementId,issued:true,country:'FI',belarus:fi.belarus});
       else if(status.issued)renderPersonalDnsBox(fiBox,'','',{entitlementId:opts.entitlementId,issued:true,country:'FI'});
       fiBox.append(node('p','','Германия и Финляндия используют общий лимит DNS-запросов.'));
     }).catch(()=>{});
@@ -284,7 +302,7 @@ async function ensurePersonalDnsCredentials(entitlementId,opts={}){
   const cached=readCachedPersonalDns(entitlementId);
   const targets=(opts.targets||[]).filter(Boolean);
   if(dnsCredInFlight.has(entitlementId))return dnsCredInFlight.get(entitlementId).then(result=>{
-    if(result?.hostname)for(const t of targets)renderPersonalDnsBox(t,result.hostname,result.mobileconfig,{entitlementId,issued:true});
+    if(result?.hostname)for(const t of targets)renderPersonalDnsBox(t,result.hostname,result.mobileconfig,{entitlementId,issued:true,belarus:result.belarus});
     else if(result?.issued)for(const t of targets)renderPersonalDnsBox(t,'','',{entitlementId,issued:true});
     return result;
   });
@@ -292,7 +310,7 @@ async function ensurePersonalDnsCredentials(entitlementId,opts={}){
     const status=await api('/api/dns/apple/status?entitlementId='+encodeURIComponent(entitlementId));
     if(status.revoked)return null;
     if(status.issued&&cached?.revision===status.revision){
-      for(const t of targets)renderPersonalDnsBox(t,cached.hostname,cached.mobileconfig,{entitlementId,issued:true});
+      for(const t of targets)renderPersonalDnsBox(t,cached.hostname,cached.mobileconfig,{entitlementId,issued:true,belarus:cached.belarus});
       return cached;
     }
     if(!status.issued&&opts.autoIssue){
@@ -306,7 +324,7 @@ async function ensurePersonalDnsCredentials(entitlementId,opts={}){
         const creds=await res.json();
         creds.revision=1;
         saveCachedPersonalDns(entitlementId,creds);
-        for(const t of targets)renderPersonalDnsBox(t,creds.hostname||'',creds.mobileconfig||'',{entitlementId,issued:true});
+        for(const t of targets)renderPersonalDnsBox(t,creds.hostname||'',creds.mobileconfig||'',{entitlementId,issued:true,belarus:creds.belarus});
         return creds;
       }
     }
@@ -327,7 +345,7 @@ async function downloadAppleDnsProfile(entitlementId, button, item,country='DE')
     const cached=readCachedPersonalDns(entitlementId,country);
     if(cached?.mobileconfig&&status.issued&&cached.revision===status.revision){
       triggerMobileconfigDownload(cached.mobileconfig);
-      if(item)renderPersonalDnsBox(item,cached.hostname,cached.mobileconfig,{entitlementId,issued:true,country});
+      if(item)renderPersonalDnsBox(item,cached.hostname,cached.mobileconfig,{entitlementId,issued:true,country,belarus:cached.belarus});
       toast('Профиль Apple (.mobileconfig) загружен.');
       return;
     }
@@ -356,7 +374,7 @@ async function downloadAppleDnsProfile(entitlementId, button, item,country='DE')
       saveCachedPersonalDns(entitlementId,creds,country);
       if(creds?.mobileconfig)triggerMobileconfigDownload(creds.mobileconfig);
       if(item&&(creds?.hostname||creds?.mobileconfig))
-        renderPersonalDnsBox(item,creds.hostname||'',creds.mobileconfig||'',{entitlementId,issued:true,country});
+        renderPersonalDnsBox(item,creds.hostname||'',creds.mobileconfig||'',{entitlementId,issued:true,country,belarus:creds.belarus});
       if(country==='FI')button.hidden=true;
       toast('Smart DNS создан: профиль .mobileconfig загружен, адрес DoT показан в карточке.');
       return;

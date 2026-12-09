@@ -64,9 +64,7 @@ function file(env:NodeJS.ProcessEnv,name:string):Buffer{
   if(!isAbsolute(path))throw Error('Pilot file path must be absolute');
   return readFileSync(path);
 }
-export function createConfiguredBelarusPilot(env=process.env){
-  if(env.MNEBYVPN_ENV!=='production'||env.MNEBYDNS_BY_PILOT_ENABLED!=='yes')
-    throw Error('BY owner pilot is disabled');
+export function configuredBelarusDotRouting(env:NodeJS.ProcessEnv){
   const rawPort=required(env,'MNEBYDNS_BY_PRIVATE_PORT');
   const port=Number(rawPort);
   if(!/^[1-9][0-9]{3,4}$/.test(rawPort)||port<1024||port>65535)
@@ -85,12 +83,23 @@ export function createConfiguredBelarusPilot(env=process.env){
     throw Error('BY origin DNS must be independent of mapped routes');
   const classify=pinnedCanaryPolicy(file(env,'MNEBYDNS_BY_ROUTE_POLICY_FILE'),
     required(env,'MNEBYDNS_BY_ROUTE_POLICY_SHA256'));
-  const server=createBelarusDotListener({key:file(env,'MNEBYDNS_BY_TLS_KEY_FILE'),cert,
-    directIngressIpv4:ingress,classify,queryTimeoutMs:5500,
-    lookupByDigest:lookupBelarusPilotGrant(required(env,'MNEBYDNS_BY_GRANT_FILE')),
-    ordinary:(wire,signal)=>queryVerifiedDotTls({address:origin,servername:originName,port:853},wire,4000,signal)});
-  return {server,port,host:'127.0.0.1' as const};
+  return {
+    port, host:'127.0.0.1' as const,
+    options:{key:file(env,'MNEBYDNS_BY_TLS_KEY_FILE'),cert,
+      directIngressIpv4:ingress,classify,queryTimeoutMs:5500,
+      ordinary:(wire:Uint8Array,signal?:AbortSignal)=>
+        queryVerifiedDotTls({address:origin,servername:originName,port:853},wire,4000,signal)},
+  };
 }
+export function createConfiguredBelarusPilot(env=process.env){
+  if(env.MNEBYVPN_ENV!=='production'||env.MNEBYDNS_BY_PILOT_ENABLED!=='yes')
+    throw Error('BY owner pilot is disabled');
+  const {options,host,port}=configuredBelarusDotRouting(env);
+  const server=createBelarusDotListener({...options,
+    lookupByDigest:lookupBelarusPilotGrant(required(env,'MNEBYDNS_BY_GRANT_FILE'))});
+  return {server,port,host};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
     const {server,port,host}=createConfiguredBelarusPilot();

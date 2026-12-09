@@ -16,7 +16,8 @@ import {
 } from './personal-dot-gateway-core.ts';
 import {parsePersonalDoTHostname} from './personal-dot-identity.ts';
 import {resolveOwnerDnsMessage,type OwnerDnsStatus} from './owner-dns-access.ts';
-import {belarusPersonalDnsDigest,createBelarusPersonalResolver} from './belarus-personal-dot.ts';
+import {belarusPersonalDnsDigest,createBelarusCustomerResolver,createBelarusPersonalResolver} from './belarus-personal-dot.ts';
+import {belarusDnsProfileDigest} from './belarus-personal-dot-identity.ts';
 
 const MAX_DNS=16384;
 const MAX_QUEUE=32;
@@ -146,15 +147,23 @@ type BelarusDotListenerOptions=Pick<PersonalDotListenerOptions,'key'|'cert'|'now
 export function createBelarusDotListener(o:BelarusDotListenerOptions):TlsServer{
   return createBoundedDotListener({mode:'by',options:o});
 }
+type BelarusCustomerDotListenerOptions=Pick<PersonalDotListenerOptions,'key'|'cert'|'now'|'queryTimeoutMs'>
+  & Parameters<typeof createBelarusCustomerResolver>[0];
+
+export function createBelarusCustomerDotListener(o:BelarusCustomerDotListenerOptions):TlsServer{
+  return createBoundedDotListener({mode:'by-customer',options:o});
+}
 export function createPersonalDotListener(o:PersonalDotListenerOptions):TlsServer{
   return createBoundedDotListener({mode:'legacy',options:o});
 }
 function createBoundedDotListener(input:
   {mode:'legacy';options:PersonalDotListenerOptions}
-  |{mode:'by';options:BelarusDotListenerOptions}):TlsServer{
+  |{mode:'by';options:BelarusDotListenerOptions}
+  |{mode:'by-customer';options:BelarusCustomerDotListenerOptions}):TlsServer{
   const o=input.options;
   const legacy=input.mode==='legacy'?input.options:null;
-  const belarusResolver=input.mode==='by'?createBelarusPersonalResolver(input.options):null;
+  const belarusResolver=input.mode==='by'?createBelarusPersonalResolver(input.options):
+    input.mode==='by-customer'?createBelarusCustomerResolver(input.options):null;
   const zone=legacy?'dns.mnebyvpn.site':'by.mnebyvpn.site';
   const timeout=o.queryTimeoutMs??2500;
   if(!Number.isSafeInteger(timeout)||timeout<100||timeout>10000)
@@ -190,7 +199,7 @@ function createBoundedDotListener(input:
     const name=socket.servername||'';
     const label=legacy?parsePersonalDoTHostname(name):null;
     const digest=legacy?(label?createHash('sha256').update(label).digest('hex'):null)
-      :belarusPersonalDnsDigest(name);
+      :input.mode==='by-customer'?belarusDnsProfileDigest('BY_DIRECT_DE',name):belarusPersonalDnsDigest(name);
     if(!digest){socket.destroy();return;}
     const credential=digest;
     const connected=credentialConnections.get(credential)??0;

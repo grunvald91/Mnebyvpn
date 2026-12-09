@@ -24,7 +24,7 @@ test('valid iPhone profile contains only the personal TLS DNS, never VPN, MDM or
 
 test('Belarus Apple profiles retain the selected node and use separate profile identifiers',()=>{
   for(const [name,id,country] of [
-    ['bb22cc33dd44.by.mnebyvpn.site','by.de','Германия'],
+    ['by-bb22cc33dd44.by.mnebyvpn.site','by.de','Германия'],
     ['by-bb22cc33dd44.fi.mnebyvpn.site','by.fi','Финляндия'],
   ]){
     const xml=buildPersonalDnsMobileconfig(name);

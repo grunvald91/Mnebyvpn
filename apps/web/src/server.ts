@@ -1,3 +1,5 @@
+import {belarusDnsAlias} from '../../../packages/dns-policy/src/belarus-personal-dot-identity.ts';
+import {buildPersonalDnsMobileconfig} from '../../../packages/dns-policy/src/personal-dot-profile.ts';
 /**
  * Independent website: Telegram OIDC / email login, customer dashboard,
  * and gated YooKassa checkout (plus optional legacy Prodamus webhook fallback).
@@ -123,6 +125,7 @@ const meteringVerified = networkVerified && process.env.WEB_DNS_METERING_VERIFIE
 const proxyBonusEnabled=networkVerified&&bonusReleaseReady(process.env);
 const wsProxyEnabled=networkVerified&&wsProxyReleaseReady(process.env);
 // Apple profile generation is never offered until the real personal DoT ingress is tested.
+const belarusDnsReady=process.env.MNEBYDNS_BY_CUSTOMER_ISSUANCE_ENABLED==='yes';
 const appleDnsProfileEnabled=networkVerified &&
   process.env.WEB_PERSONAL_DNS_APPLE_ENABLED==='yes' &&
   process.env.WEB_PERSONAL_DNS_DOT_E2E_VERIFIED==='yes';
@@ -1359,7 +1362,7 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     req: IncomingMessage,
     res: ServerResponse,
     rawSession: string,
-  ): Promise<ReturnType<typeof issueWebsitePersonalDnsProfile> | null> {
+  ): Promise<(Extract<Awaited<ReturnType<typeof issueWebsitePersonalDnsProfile>>,{kind:'ready'}>&{entitlementId:string}) | null> {
     if(!csrfAllowed(req,rawSession)){json(res,403,{code:'FORBIDDEN'});return null;}
     if(!appleDnsProfileEnabled){json(res,503,{code:'APPLE_DNS_PROFILE_NOT_READY'});return null;}
     const body=await bodyJson(req);
@@ -1387,7 +1390,7 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
       json(res,result.kind==='already-issued'||result.kind==='stale'?409:
         result.kind==='inactive'||result.kind==='revoked'?403:503,{code});return null;
     }
-    return result;
+    return {...result,entitlementId};
   }
 
   if(req.method==='GET'&&url.pathname==='/api/dns/apple/status'){
@@ -1424,7 +1427,17 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     res.setHeader('Cache-Control','private, no-store, max-age=0');
     res.setHeader('Pragma','no-cache');
     res.setHeader('X-Robots-Tag','noindex');
-    json(res,200,{hostname:result.hostname,mobileconfig:result.xml});
+    let belarus;
+    if(belarusDnsReady){
+      try{
+        const {entitlementId}=result;
+        const {rows}=await authPool.query('SELECT public.website_belarus_dns_paid($1,$2::uuid) AS paid',
+          [sessionHash(auth.raw),entitlementId]);
+        const hostname=rows[0]?.paid===true?belarusDnsAlias(result.hostname):null;
+        if(hostname)belarus={hostname,mobileconfig:buildPersonalDnsMobileconfig(hostname)};
+      }catch{/* Preserve the standard profile if Belarus delivery is unavailable. */}
+    }
+    json(res,200,{hostname:result.hostname,mobileconfig:result.xml,belarus});
     return;
   }
   if(req.method==='GET'&&url.pathname==='/api/telegram-proxy-bonus'){

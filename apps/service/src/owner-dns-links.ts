@@ -57,7 +57,7 @@ export function ownerDnsMenu():Page{
     [{text:'➕ На 7 дней',callback_data:'dnslinks:new:7d'},{text:'На 30 дней',callback_data:'dnslinks:new:30d'}],
     [{text:'✏️ Свой срок',callback_data:'dnslinks:custom:new'}],
   ];
-  return page('🔐 Персональные DNS-ссылки\n\nСуществующие ссылки сохраняют маршруты.\nБеларусь: отдельная ссылка «Германия (напрямую)» ещё не выдаётся.',[
+  return page('🔐 Персональные DNS-ссылки\n\nСуществующие ссылки сохраняют маршруты. Smart DNS для видео появится после проверки DNS-шлюза.',[
     ...links,
     [{text:'📋 Выданные ссылки',callback_data:'dnslinks:list:0'}],
     [{text:'↩️ Управление Smart DNS',callback_data:'dnsadmin:menu'}],

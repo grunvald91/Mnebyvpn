@@ -201,6 +201,15 @@ export async function resolvePersonalDnsWithSettlement(
   catch{return servfailDnsResponse(dnsWire);}
   if(route==='direct')return direct(dnsWire,signal);
   if(route!=='premium')throw Error('Untrusted DNS route classification');
+  return resolveMeteredDnsAnswer(label,dnsWire,reserve,finish,mapped,signal);
+}
+
+/** Settle on the existing quota ledger before returning a mapped DNS answer. */
+export async function resolveMeteredDnsAnswer(
+  label:string,dnsWire:Uint8Array,reserve:DnsQueryReserve,finish:DnsQueryFinish,
+  mapped:DnsResolver,signal?:AbortSignal,
+):Promise<Uint8Array>{
+  if(signal?.aborted)throw Error('DNS request aborted');
   const id=randomUUID();
   let status:string;
   try{status=await reserve(label,id);}
