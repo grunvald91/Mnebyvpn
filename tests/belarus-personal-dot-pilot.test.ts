@@ -45,3 +45,11 @@ test('pilot config never starts from a legacy flag or low/public port',()=>{
   assert.throws(()=>createConfiguredBelarusPilot({MNEBYVPN_ENV:'production',MNEBYDNS_BY_PILOT_ENABLED:'yes',
     MNEBYDNS_BY_PRIVATE_PORT:'853'}),/Unsafe/);
 });
+
+test('invalid BY YouTube route is rejected before loading production files',()=>{
+  for(const mode of ['','DIRECT','auto','direct ']){
+    assert.throws(()=>createConfiguredBelarusPilot({MNEBYVPN_ENV:'production',
+      MNEBYDNS_BY_PILOT_ENABLED:'yes',MNEBYDNS_BY_PRIVATE_PORT:'18857',
+      MNEBYDNS_BY_YOUTUBE_ROUTE:mode}),/Invalid BY YouTube route/);
+  }
+});
