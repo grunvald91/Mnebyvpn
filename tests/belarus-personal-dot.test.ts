@@ -171,3 +171,28 @@ test('direct option rejects truncated and mismatched DNS responses; proxy remain
     assert.deepEqual([...a.subarray(-4)],[203,0,113,89]);
   }
 });
+
+test('offline release and rollback preserve simulated grants and non-video policy',async()=>{
+  const digest=belarusPersonalDnsDigest(host)!;
+  const grants=new Map([[digest,ACTIVE]]);
+  const other=query('chatgpt.site');
+  const unknown='123456abcdef.by.mnebyvpn.site';
+  const base={lookupByDigest:async (key:string)=>grants.get(key)??'DENY_UNKNOWN',
+    classify:()=> 'premium' as const,ordinary:async (q:Uint8Array)=>originAnswer(q)};
+  const original=resolver(base);
+  const oldVideo=await original(host,video);
+  const oldOther=await original(host,other);
+  const updated=resolver({...base,youtubeDirect:true});
+  assert.deepEqual(await updated(host,video),originAnswer(video));
+  assert.deepEqual(await updated(host,other),oldOther);
+  assert.equal(code(await updated(unknown,video)),2);
+  const restored=resolver({...base,youtubeDirect:false});
+  assert.deepEqual(await restored(host,video),oldVideo);
+  assert.deepEqual(await restored(host,other),oldOther);
+  assert.equal(grants.get(digest),ACTIVE);
+  grants.set(digest,'DENY_REVOKED');
+  for(const instance of [original,updated,restored]){
+    assert.equal(code(await instance(host,video)),2);
+    assert.equal(code(await instance(host,other)),2);
+  }
+});
