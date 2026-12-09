@@ -19,6 +19,14 @@ function query(name:string,type=1):Buffer{
 }
 const video=query('rr1.googlevideo.com');
 const code=(wire:Uint8Array)=>wire[3]&15;
+function originAnswer(q:Uint8Array):Buffer{
+  const header=Buffer.from(q);
+  header.writeUInt16BE(0x8180,2);
+  header.writeUInt16BE(1,6);
+  const type=header.readUInt16BE(header.length-4);
+  const data=type===1?Buffer.from([192,0,2,42]):type===28?Buffer.from([0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,42]):Buffer.from([0,1,0,0,1,0,3,2,0x68,0x33]);
+  return Buffer.concat([header,Buffer.from([0xc0,0x0c,type>>8,type&255,0,1,0,0,0,60,data.length>>8,data.length&255]),data]);
+}
 function resolver(overrides:Partial<Parameters<typeof createBelarusPersonalResolver>[0]>={}){
   return createBelarusPersonalResolver({
     directIngressIpv4:'203.0.113.89',
@@ -126,10 +134,10 @@ test('trusted wildcard DoT on loopback routes BY and rechecks access on an open 
 test('opt-in BY direct YouTube keeps all DNS record types and leaves other mapped services unchanged',async()=>{
   let ordinaryCalls=0;
   const r=resolver({youtubeDirect:true,classify:()=> 'premium',
-    ordinary:async q=>{ordinaryCalls++;const a=Buffer.from(q);a[2]|=128;return a;}});
+    ordinary:async q=>{ordinaryCalls++;return originAnswer(q);}});
   const names=['googlevideo.com','rr1.googlevideo.com','www.youtube.com','youtubei.googleapis.com','youtube.googleapis.com','i.ytimg.com','youtu.be','www.youtube-nocookie.com','yt3.ggpht.com','yt3.googleusercontent.com'];
   for(const name of names)for(const type of [1,28,64,65]){
-    const q=query(name,type),a=Buffer.from(q);a[2]|=128;
+    const q=query(name,type),a=originAnswer(q);
     assert.deepEqual(await r(host,q),a);
   }
   for(const name of ['chatgpt.site','chatgpt.com','gemini.google.com','googlevideo.com.example.org','notgooglevideo.com','notyoutube.com','youtubei.googleapis.com.example.org']){
@@ -137,7 +145,9 @@ test('opt-in BY direct YouTube keeps all DNS record types and leaves other mappe
     assert.equal(a.readUInt16BE(6),1);
     assert.deepEqual([...a.subarray(-4)],[203,0,113,89]);
   }
-  assert.equal(ordinaryCalls,names.length*4);
+  const mixed=query('RR1.GoogleVideo.COM');
+  assert.deepEqual(await r(host,mixed),originAnswer(mixed));
+  assert.equal(ordinaryCalls,names.length*4+1);
 });
 test('opt-in BY direct route still requires valid grants and a matching upstream response',async()=>{
   let calls=0;
@@ -148,4 +158,16 @@ test('opt-in BY direct route still requires valid grants and a matching upstream
   assert.equal(code(await resolver({youtubeDirect:true,ordinary:async()=>query('wrong.example')})(host,video)),2);
   assert.equal(code(await resolver({youtubeDirect:true,lookupByDigest:async()=>++calls===1?ACTIVE:'DENY_REVOKED'})(host,video)),2);
   assert.equal(calls,2);
+});
+
+test('direct option rejects truncated and mismatched DNS responses; proxy remains default',async()=>{
+  for(const change of [(a:Buffer)=>a.writeUInt16BE(0x8380,2),(a:Buffer)=>a.writeUInt16BE(0xffff,0)]){
+    const r=resolver({youtubeDirect:true,ordinary:async q=>{const a=originAnswer(q);change(a);return a;}});
+    assert.equal(code(await r(host,video)),2);
+  }
+  for(const youtubeDirect of [undefined,false]){
+    const r=resolver({youtubeDirect,ordinary:async()=>{throw Error('must not use origin');}});
+    const a=Buffer.from(await r(host,video));
+    assert.deepEqual([...a.subarray(-4)],[203,0,113,89]);
+  }
 });
