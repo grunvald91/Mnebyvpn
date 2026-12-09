@@ -8,6 +8,12 @@ import {
 const PROFILE=/^([a-z0-9]{12})\.by\.mnebyvpn\.site$/;
 const NODATA_TYPES=new Set([1,28,64,65]);
 const ACTIVE='ALLOWED_BY_DIRECT';
+const YOUTUBE_FAMILIES=['youtube.com','googlevideo.com','ytimg.com','youtube-nocookie.com','youtu.be'];
+const YOUTUBE_EXACT=new Set(['youtubei.googleapis.com','youtube.googleapis.com','yt3.ggpht.com','yt3.googleusercontent.com']);
+function isYoutube(name:string):boolean{
+  const host=name.toLowerCase();
+  return YOUTUBE_EXACT.has(host)||YOUTUBE_FAMILIES.some(s=>host===s||host.endsWith('.'+s));
+}
 
 /** BY credentials are not accepted by the legacy listener or reused as DE/FI grants. */
 export function belarusPersonalDnsDigest(servername:string):string|null{
@@ -32,6 +38,7 @@ function ipv4Bytes(value:string):Buffer{
 export function createBelarusPersonalResolver(options:{
   directIngressIpv4:string;
   classify:Classifier;
+  youtubeDirect?:boolean;
   ordinary:DnsResolver;
   lookupByDigest:(digest:string)=>Promise<string>;
 }):(servername:string,wire:Uint8Array,signal?:AbortSignal)=>Promise<Uint8Array>{
@@ -44,7 +51,7 @@ export function createBelarusPersonalResolver(options:{
       if(await options.lookupByDigest(digest)!==ACTIVE||signal?.aborted)return failure;
       const question=parseDnsQuestion(wire);
       const isVideo=question.name==='googlevideo.com'||question.name.endsWith('.googlevideo.com');
-      const route=isVideo?'premium':await options.classify(question);
+      const route=options.youtubeDirect===true&&isYoutube(question.name)?'direct':isVideo?'premium':await options.classify(question);
       let answer:Uint8Array;
       if(route==='premium'){
         // Refuse other record types rather than hand back origin aliases or hints.
