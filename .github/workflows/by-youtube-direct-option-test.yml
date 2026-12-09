@@ -18,3 +18,15 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: node --experimental-strip-types --test tests/belarus-personal-dot.test.ts tests/belarus-personal-dot-pilot.test.ts
       - run: npm run typecheck
+      - name: Package reviewed source for release
+        run: |
+          mkdir -p release
+          git archive --format=tar.gz --output=release/by-source.tar.gz HEAD apps/service/src/belarus-personal-dot-pilot.ts packages/dns-policy/src/belarus-personal-dot.ts docs/belarus-smart-dns-pilot.md tests/belarus-personal-dot-pilot.test.ts tests/belarus-personal-dot.test.ts
+          git rev-parse HEAD > release/source-commit.txt
+          (cd release && sha256sum by-source.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: by-youtube-reviewed-source
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
