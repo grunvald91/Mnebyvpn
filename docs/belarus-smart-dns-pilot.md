@@ -27,3 +27,20 @@ independently generated and domain-separated, never logged or exported.
 This source change adds the BY resolver and TLS factory. It does not publish
 DNS, install a certificate, create grants, expose a port, or enable issuance
 in the website or bot.
+
+## Optional direct YouTube route
+
+`MNEBYDNS_BY_YOUTUBE_ROUTE=proxy` is the default. The explicit `direct`
+option is an exception to the mapped-domain policy for the BY listener only.
+It returns the existing independent upstream DNS answers for the listed
+YouTube domains, including their original address and service records.
+This is not a change to the host IPv6 configuration or to other listeners.
+The upstream DNS remains remote; this does not guarantee local ISP CDN
+selection, native HTTP/3 negotiation, or successful playback. It is not a
+repair of the UDP relay. The grant checks still apply before and after each
+query. Invalid mode values fail startup.
+
+Use only when direct YouTube access from the intended client network is
+acceptable and verified. Do not silently enable this policy for other
+profiles. Keep the previous setting and verify real video playback before
+claiming success; an isolated unit test does not authorize deployment.
