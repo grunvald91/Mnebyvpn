@@ -122,3 +122,30 @@ test('trusted wildcard DoT on loopback routes BY and rechecks access on an open 
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('opt-in BY direct YouTube keeps all DNS record types and leaves other mapped services unchanged',async()=>{
+  let ordinaryCalls=0;
+  const r=resolver({youtubeDirect:true,classify:()=> 'premium',
+    ordinary:async q=>{ordinaryCalls++;const a=Buffer.from(q);a[2]|=128;return a;}});
+  const names=['googlevideo.com','rr1.googlevideo.com','www.youtube.com','youtubei.googleapis.com','youtube.googleapis.com','i.ytimg.com','youtu.be','www.youtube-nocookie.com','yt3.ggpht.com','yt3.googleusercontent.com'];
+  for(const name of names)for(const type of [1,28,64,65]){
+    const q=query(name,type),a=Buffer.from(q);a[2]|=128;
+    assert.deepEqual(await r(host,q),a);
+  }
+  for(const name of ['chatgpt.site','chatgpt.com','gemini.google.com','googlevideo.com.example.org','notgooglevideo.com','notyoutube.com','youtubei.googleapis.com.example.org']){
+    const a=Buffer.from(await r(host,query(name)));
+    assert.equal(a.readUInt16BE(6),1);
+    assert.deepEqual([...a.subarray(-4)],[203,0,113,89]);
+  }
+  assert.equal(ordinaryCalls,names.length*4);
+});
+test('opt-in BY direct route still requires valid grants and a matching upstream response',async()=>{
+  let calls=0;
+  const r=resolver({youtubeDirect:true,lookupByDigest:async()=> 'DENY_UNKNOWN',
+    ordinary:async q=>{calls++;return q;}});
+  assert.equal(code(await r(host,video)),2);
+  assert.equal(calls,0);
+  assert.equal(code(await resolver({youtubeDirect:true,ordinary:async()=>query('wrong.example')})(host,video)),2);
+  assert.equal(code(await resolver({youtubeDirect:true,lookupByDigest:async()=>++calls===1?ACTIVE:'DENY_REVOKED'})(host,video)),2);
+  assert.equal(calls,2);
+});
