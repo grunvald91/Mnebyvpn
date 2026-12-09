@@ -83,10 +83,12 @@ export function createConfiguredBelarusPilot(env=process.env){
      originName==='mnebyvpn.site'||originName.endsWith('.mnebyvpn.site')||
      !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(originName))
     throw Error('BY origin DNS must be independent of mapped routes');
+  const youtubeRoute=env.MNEBYDNS_BY_YOUTUBE_ROUTE??'proxy';
+  if(youtubeRoute!=='proxy'&&youtubeRoute!=='direct')throw Error('Invalid BY YouTube route');
   const classify=pinnedCanaryPolicy(file(env,'MNEBYDNS_BY_ROUTE_POLICY_FILE'),
     required(env,'MNEBYDNS_BY_ROUTE_POLICY_SHA256'));
   const server=createBelarusDotListener({key:file(env,'MNEBYDNS_BY_TLS_KEY_FILE'),cert,
-    directIngressIpv4:ingress,classify,queryTimeoutMs:5500,
+    directIngressIpv4:ingress,classify,youtubeDirect:youtubeRoute==='direct',queryTimeoutMs:5500,
     lookupByDigest:lookupBelarusPilotGrant(required(env,'MNEBYDNS_BY_GRANT_FILE')),
     ordinary:(wire,signal)=>queryVerifiedDotTls({address:origin,servername:originName,port:853},wire,4000,signal)});
   return {server,port,host:'127.0.0.1' as const};
