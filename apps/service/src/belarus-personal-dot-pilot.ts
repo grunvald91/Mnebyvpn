@@ -71,6 +71,8 @@ export function createConfiguredBelarusPilot(env=process.env){
   const port=Number(rawPort);
   if(!/^[1-9][0-9]{3,4}$/.test(rawPort)||port<1024||port>65535)
     throw Error('Unsafe BY backend port');
+  const youtubeRoute=env.MNEBYDNS_BY_YOUTUBE_ROUTE??'proxy';
+  if(youtubeRoute!=='proxy'&&youtubeRoute!=='direct')throw Error('Invalid BY YouTube route');
   const cert=file(env,'MNEBYDNS_BY_TLS_CERT_FILE');
   const leaf=new X509Certificate(cert);
   const now=Date.now();
@@ -83,8 +85,6 @@ export function createConfiguredBelarusPilot(env=process.env){
      originName==='mnebyvpn.site'||originName.endsWith('.mnebyvpn.site')||
      !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(originName))
     throw Error('BY origin DNS must be independent of mapped routes');
-  const youtubeRoute=env.MNEBYDNS_BY_YOUTUBE_ROUTE??'proxy';
-  if(youtubeRoute!=='proxy'&&youtubeRoute!=='direct')throw Error('Invalid BY YouTube route');
   const classify=pinnedCanaryPolicy(file(env,'MNEBYDNS_BY_ROUTE_POLICY_FILE'),
     required(env,'MNEBYDNS_BY_ROUTE_POLICY_SHA256'));
   const server=createBelarusDotListener({key:file(env,'MNEBYDNS_BY_TLS_KEY_FILE'),cert,
