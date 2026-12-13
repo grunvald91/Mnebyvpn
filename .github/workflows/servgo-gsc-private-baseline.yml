@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
       - name: Fetch scoped ServGo data and encrypt to one-time recipient
         env:
@@ -32,37 +32,51 @@ jobs:
             if(!r.ok){console.log('search_console_http='+r.status);throw Error();}
             return r.json();
            };
-           const startDate='2026-11-08',endDate='2026-12-05';
-           const url='https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aservgo.ru/searchAnalytics/query';
-           const pageRegex='^https://servgo[.]ru/blog/[a-z0-9-]+$';
-           const allowed=new RegExp(pageRegex);
-           const common={startDate,endDate,type:'web',dataState:'final',dimensionFilterGroups:[{filters:[{dimension:'page',operator:'includingRegex',expression:pageRegex}]}]};
-           function metrics(x) {
-             if(!Number.isFinite(x?.clicks)||!Number.isFinite(x?.impressions)||x.clicks<0||x.impressions<0)throw Error();
-             return {clicks:x.clicks,impressions:x.impressions,ctr:x.ctr,position:x.position};
+           const property='sc-domain:servgo.ru';
+           const base='https://www.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property);
+           const snapshot=await fetch('https://servgo.ru/blog/sitemap.xml',{redirect:'error',signal:AbortSignal.timeout(20000)});
+           if(!snapshot.ok) throw Error();
+           const xml=await snapshot.text();
+           if(xml.length>100000) throw Error();
+           const pages=[...new Set([...xml.matchAll(/<loc>\s*(https:\/\/servgo\.ru\/blog\/[a-z0-9-]+)\s*<\/loc>/g)].map(m=>m[1]))];
+           if(!pages.length || pages.length>60) throw Error();
+           const days=d=>new Date(Date.now()-d*86400000).toISOString().slice(0,10);
+           const startDate=days(31),endDate=days(3);
+           const url=base+'/searchAnalytics/query';
+           const common={startDate,endDate,type:'web',dataState:'final',
+             dimensionFilterGroups:[{filters:[{dimension:'page',operator:'includingRegex',expression:'^https://servgo[.]ru/blog/[a-z0-9-]+$'}]}]};
+           const picked=(r)=>({keys:r.keys,clicks:r.clicks,impressions:r.impressions,ctr:r.ctr,position:r.position});
+           async function metrics(body) {
+             try {return {http:200,rows:((await call(url,body)).rows??[]).map(picked)};}
+             catch {return {http:'error',rows:[]};}
            }
-           const aggregate=await call(url,{...common,aggregationType:'byPage',rowLimit:1});
-           const rawPages=await call(url,{...common,dimensions:['page'],rowLimit:100});
-           if(aggregate.rows!=null&&!Array.isArray(aggregate.rows)||rawPages.rows!=null&&!Array.isArray(rawPages.rows))throw Error();
-           const pages=(rawPages.rows??[]).filter(r=>typeof r.keys?.[0]==='string'&&allowed.test(r.keys[0])).map(r=>({page:r.keys[0],...metrics(r)}));
-           const indices=await Promise.all([
-            'avtomatizatsiya-bronirovaniya','kak-masteru-manikyura-vesti-zapis-klientov','salon-krasoty'
-           ].map(async slug=>{
-             const inspectionUrl='https://servgo.ru/blog/'+slug;
+           const metricsP=Promise.all([
+             metrics({...common,aggregationType:'byPage',rowLimit:1}),
+             metrics({...common,dimensions:['page'],rowLimit:150}),
+             metrics({...common,dimensions:['query'],rowLimit:50}),
+             metrics({...common,dimensions:['date'],rowLimit:50}),
+           ]);
+           const sitemapP=(async()=>{
+             const r=await fetch(base+'/sitemaps',{headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
+             const s=r.ok?(await r.json()).sitemap??[]:[];
+             return {http:r.status,maps:s.filter(i=>['https://servgo.ru/blog/sitemap.xml','https://servgo.ru/sitemap.xml'].includes(i.path)).map(({path,lastSubmitted,lastDownloaded,isPending,errors,warnings,contents})=>({path,lastSubmitted,lastDownloaded,isPending,errors,warnings,contents}))};
+           })().catch(()=>({http:'error'}));
+           const targets=[...pages,'https://servgo.ru/blog','https://servgo.ru/'];
+           const inspections=[];
+           for(let i=0;i<targets.length;i+=4) await Promise.all(targets.slice(i,i+4).map(async inspectionUrl=>{
              try {
-              const d=await call('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{inspectionUrl,siteUrl:'sc-domain:servgo.ru',languageCode:'ru-RU'});
-              const v=d.inspectionResult?.indexStatusResult;
-              return {slug,verdict:v?.verdict??null,coverage:v?.coverageState??null};
-             } catch {return {slug,verdict:null,coverage:null};}
+              const r=await fetch('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({inspectionUrl,siteUrl:property,languageCode:'ru-RU'})});
+              const v=r.ok?(await r.json()).inspectionResult?.indexStatusResult??{}:{};
+              const {verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime,sitemap}=v;
+              inspections.push({url:inspectionUrl,http:r.status,verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime,sitemap});
+             } catch {inspections.push({url:inspectionUrl,http:'error'});}
            }));
-           const sr=await fetch('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aservgo.ru/sitemaps/https%3A%2F%2Fservgo.ru%2Fblog%2Fsitemap.xml',{redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token}});
-           const sm=sr.ok?await sr.json():{};
-           const sitemap={http:sr.status,isPending:sm.isPending,lastDownloaded:sm.lastDownloaded,errors:sm.errors,warnings:sm.warnings};
-           const doc={sitemap,startDate,endDate,aggregate:aggregate.rows?.[0]?metrics(aggregate.rows[0]):null,pages,indices};
+           const [aggregate,byPage,byQuery,byDate]=await metricsP;
+           const doc={property,measured:new Date().toISOString(),sitemap:await sitemapP,startDate,endDate,aggregate,byPage,byQuery,byDate,inspections};
            const key=randomBytes(32),nonce=randomBytes(12);
            const cipher=createCipheriv('aes-256-gcm',key,nonce);
            const data=Buffer.concat([cipher.update(JSON.stringify(doc),'utf8'),cipher.final()]);
-           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAhK/h4lofcJMI4IHqP22P1kEVmUBBwTHe+bhPVAuEDZ/TnMGrXvhljUTDcu+7YSFs7tnKW8BOz+iGXb/+SNKHLy8eXAh1s0V68tME6xd1uF21E7isfAAK6MW2ksI5+CdogHeJupElBQJrzC4CyN/bXQlmpWw/mbhC2bp5Evsut6MHgQB2ZJwMTPjdGmcY2bQCHDEI96l7XUo5blbGXlAK6Fgecqcps82LWMnQtjFWpyVesf02O100zz7Xb9MK3ToqE/vCSeJW94HRYxz7hTGlZ/Zt3uMUGqM6HtLaQGGTk3wTOoPno5znD0Ooec7yvcth2sfOp0/FJXS5QB6Ft7s5nW1DI3V/RH/OqQ7JjZfQ+ZxrxZj5K8oqyOF7SKnWT4HzDELPugdIFQ6xx1Oo1X2n2Wc2zV8hJzOxIKfQyMY64nCjJFw2tq4//Q2eF/aOBSEUu76mqHEAtWufoGAhUpViwzmoAGkUScJsAbWsmNLcWV7iHyQLa8cARzka+5Yx30yJAgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
+           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqgOLQLd8XiwHv+atgxJ4w0Yt7kgXUsmYt0HxItB0bx2fRrXPOCYKLBXhCWZ9AVIjMKSH/Vh7IaXxk62pc6xKMRdfyQFCpITs6U0ZF/FUDafiuVpCWox+U3B1FR/szC/s8PF+tf2aMPq+WtQFWnwoj0HpoOF36aPig6PGz+gaJY4vtqENd81+YF/e4S8nMosTsTlH+VL3CdaZxbcCGcRqzzu+trOjwcpwNHbbOxwuPOjdpzdJ9Td7cZBWaOZf/V07ynFKPcPOmr2xj6G3NXM/me11PSBHjwDrXCZ7TVkY7vJcPg7MyOh7Vdx50G9SWoN2csLVua2shIuIoPFjG5PdPIl6GsJQyVb/K1Gji0fSbI0rTIgrn7qK8mLS+nqFakagP325QnBmaaoBLrCABi0oKFncNd91xxKNprtSL9bvpfbyYwoFwlY4nbfZLuG4n3qSrJkdbK+gW10XNE4sl7s/ORR/s2pHElYWrXR0AZzewv0aihyzugEuxY6yGJ9eMFyXAgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
            const envelope=JSON.stringify({key:wrapped.toString('base64'),nonce:nonce.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')});
            console.log('SERVGO_GSC_ENCRYPTED='+Buffer.from(envelope).toString('base64'));
           }
