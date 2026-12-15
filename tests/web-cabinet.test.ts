@@ -139,7 +139,7 @@ test('website 3-in-1 navigation presents VPN Лайт, Smart Доступ and Э
   assert.match(server,/url\.pathname === '\/neo\.css'/);
   assert.match(neoCss,/\.portal-art/);
   assert.match(neoCss,/@media\(max-width:680px\)/);
-  assert.match(html,/<h1 id="legacy-hero-title">VPN без<span> лишних шагов<\/span><\/h1>/);
+  assert.match(html,/<h1 id="legacy-hero-title">MNEBYVPN: VPN без<span> лишних шагов<\/span><\/h1>/);
   assert.match(html,/<p class="hero-lead">/);
   assert.match(neoCss,/\.hero\{display:block;position:relative;min-height:82px;padding:10px 0 5px/);
   assert.match(neoCss,/\.portal-avatar/);
@@ -254,7 +254,7 @@ test('website keeps support form accessible without Telegram login and brands it
   assert.match(server,/url\.pathname==='\/api\/support\/status'/);
   assert.match(js,/submitSupport/);
   assert.match(html,/Мне бы VPN/);
-  assert.match(html,/<title>Мне бы VPN \(Мне бы ВПН\)/);
+  assert.match(html,/<title>MNEBYVPN — официальный сайт/);
 });
 
 test('production email login uses canonical narrowly scoped auth DB, not public brochure DB',async()=>{
