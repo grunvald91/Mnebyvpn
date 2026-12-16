@@ -43,7 +43,11 @@ import {
   consumeLoginChallenge, createLoginChallenge, csrfForSession, isValidCsrf,
   issueAccountSession, readAccountSession, verifyEnvelope, verifyTelegramIdToken, type Jwks,
 } from '../../../packages/web/src/security.ts';
+import { resolveUnifiedCheckout, unifiedAccountOwnsOrder, unifiedEntitlementOwner } from '../../../packages/web/src/unified-customer-access.ts';
 import { loadDashboard } from '../../../packages/web/src/dashboard.ts';
+import {accountHandoffStatus,authorizeHandoffCheckout,beginOAuthAccountLink,bindHandoffEmail,
+  cancelAccountHandoff,finalizeAccountHandoff,handoffToken,openAccountHandoff}
+  from '../../../packages/auth/src/account-handoff.ts';
 import {
   bonusReleaseReady,loadCustomerProxyBonus,loadCustomerWsProxy,parseBonusRoutes,
   parseWsProxyRoutes,wsProxyReleaseReady,
@@ -94,6 +98,8 @@ const mailGatewaySecret = process.env.MNEBYVPN_MAIL_GATEWAY_SECRET ?? '';
 if(emailLoginEnabled && mailGatewaySecret.length<32)
   throw Error('MNEBYVPN email OTP requires a configured private ServGo mail gateway secret');
 const loginEnabled = telegramLoginEnabled || emailLoginEnabled;
+const accountLinkingEnabled = emailLoginEnabled && process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes';
+const accountLinkingStartEnabled=accountLinkingEnabled&&process.env.MNEBYVPN_ACCOUNT_LINKING_INIT_DISABLED!=='yes';
 const clientId = process.env.TELEGRAM_OIDC_CLIENT_ID ?? '';
 const clientSecret = process.env.TELEGRAM_OIDC_CLIENT_SECRET ?? '';
 if (telegramLoginEnabled && (!/^[0-9]{5,20}$/.test(clientId) || clientSecret.length < 16))
@@ -102,6 +108,7 @@ if (telegramLoginEnabled && (!/^[0-9]{5,20}$/.test(clientId) || clientSecret.len
 const tls = base.protocol === 'https:';
 const sessionCookie = tls ? '__Host-mnebyvpn_session' : 'mnebyvpn_session';
 const challengeCookie = tls ? '__Host-mnebyvpn_oidc' : 'mnebyvpn_oidc';
+const accountHandoffCookie=tls?'__Host-mnebyvpn_handoff':'mnebyvpn_handoff';
 const deviceCookie = tls ? '__Host-mnebyvpn_device' : 'mnebyvpn_device';
 const supportCookie=tls?'__Host-mnebyvpn_support':'mnebyvpn_support';
 const supportCookiePattern=/^([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
@@ -295,7 +302,7 @@ async function publicCatalog(){
   const trialOffers=trialEnabled
     ? (await billingPool.query('SELECT product FROM trial_offers WHERE enabled=true')).rows.map(r=>r.product as string)
     : [];
-  return {loginEnabled,telegramLoginEnabled,emailLoginEnabled,checkoutEnabled,
+  return {loginEnabled,telegramLoginEnabled,emailLoginEnabled,accountLinkingEnabled,checkoutEnabled,
     paymentProvider:activePaymentProvider,trialOffers,
     plans:plans.map(p=>({
       id:p.planId,title:p.title,product:p.product,
@@ -459,11 +466,16 @@ async function authorized(req:IncomingMessage):Promise<{
       AND (reviewer.account_id IS NULL OR reviewer.enabled=true)`,
     [sessionHash(raw),accountId]);
   if(rows.length!==1)return null;
-  const tg=rows[0].telegram_user_id;
+  const identity=accountLinkingEnabled
+    ?(await authPool.query('SELECT a.email_address,public.mnebyvpn_account_telegram_id($1::uuid) AS telegram_user_id '+
+      'FROM accounts a WHERE a.id=public.mnebyvpn_account_canonical_id($1::uuid)',[accountId])).rows[0]
+    :rows[0];
+  if(!identity)return null;
+  const tg=identity.telegram_user_id;
   const telegramUserId=tg===null?null:Number(tg);
   if(telegramUserId!==null&&(!Number.isSafeInteger(telegramUserId)||telegramUserId<=0))
     return null;
-  return {accountId,telegramUserId,email:rows[0].email_address??null,raw};
+  return {accountId,telegramUserId,email:identity.email_address??null,raw};
 }
 function csrfAllowed(req: IncomingMessage, raw: string): boolean {
   return req.headers.origin === publicOrigin &&
@@ -578,6 +590,8 @@ async function emailVerify(req:IncomingMessage,res:ServerResponse):Promise<void>
         result.status==='RATE_LIMIT'?'EMAIL_RATE_LIMIT':'INVALID_OR_EXPIRED_CODE',
     });return;
   }
+  const handoff=accountLinkingEnabled&&!review?cookie(req,accountHandoffCookie):null;
+  if(handoff&&body.trial!==undefined){json(res,409,{code:'ACCOUNT_HANDOFF_PENDING'});return;}
   // Persist explicit trial intent after OTP verification, before the browser
   // can disconnect. Ordinary sign-ins and reviewer logins never enqueue.
   if(trialEnabled&&!review&&body.trial==='vpn'){
@@ -602,6 +616,11 @@ async function emailVerify(req:IncomingMessage,res:ServerResponse):Promise<void>
   await authPool.query(
     'INSERT INTO website_sessions(token_sha256,account_id,expires_at) VALUES($1,$2,$3)',
     [sessionHash(token),result.accountId,new Date(Date.now()+12*60*60_000)]);
+  if(handoff&&!await bindHandoffEmail(authPool,handoff,result.accountId,sessionHash(token),sessionSecret)){
+    await authPool.query('UPDATE website_sessions SET revoked_at=clock_timestamp() WHERE token_sha256=$1',
+      [sessionHash(token)]);
+    json(res,409,{code:'ACCOUNT_HANDOFF_MISMATCH'});return;
+  }
   setCookie(res,sessionCookie,token,12*60*60);
   json(res,200,{status:'SIGNED_IN'});
 }
@@ -659,6 +678,19 @@ async function callback(req:IncomingMessage,res:ServerResponse,url:URL){
         throw Error('Account linking requires the same authenticated session');
       if(await isReviewAccount(authPool,current.accountId))
         throw Error('Reviewer account cannot link Telegram');
+      if(accountLinkingEnabled){
+        if(!accountLinkingStartEnabled)throw Error('New account links are paused');
+        if(!current.email||(current.telegramUserId!==null&&String(current.telegramUserId)!==subject))
+          throw Error('Cannot replace existing identity');
+        const existing=await authPool.query('SELECT id FROM accounts WHERE telegram_user_id=$1',[subject]);
+        if(existing.rows[0]?.id&&existing.rows[0].id!==current.accountId&&current.telegramUserId===null){
+          const browser=await beginOAuthAccountLink(authPool,{telegramUserId:subject,
+            emailAccountId:current.accountId,sessionHash:sessionHash(current.raw)});
+          setCookie(res,accountHandoffCookie,browser,15*60);
+          redirect(res,'/?link=confirm#account');return;
+        }
+        if(current.telegramUserId!==null){redirect(res,'/#account');return;}
+      }
       const updated=await authPool.query(
         'UPDATE accounts SET telegram_user_id=$1 WHERE id=$2 '+
         'AND (telegram_user_id IS NULL OR telegram_user_id=$1) RETURNING id',
@@ -1329,11 +1361,23 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
   // Login availability must remain readable even when the billing catalog
   // is temporarily unavailable (do not require a pricing DB query).
   if (req.method === 'GET' && url.pathname === '/api/auth/options') {
-    json(res,200,{loginEnabled,telegramLoginEnabled,emailLoginEnabled});
+    json(res,200,{loginEnabled,telegramLoginEnabled,emailLoginEnabled,accountLinkingEnabled});
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/plans') {
     json(res,200,await publicCatalog());return;
+  }
+  if(req.method==='POST'&&url.pathname==='/api/account/handoff/open'){
+    if(!accountLinkingStartEnabled){json(res,404,{code:'NOT_FOUND'});return;}
+    if(req.headers.origin!==publicOrigin||!req.headers['content-type']?.startsWith('application/json')){
+      json(res,403,{code:'FORBIDDEN'});return;
+    }
+    const body=await bodyJson(req);
+    const opened=await openAccountHandoff(authPool,body.token);
+    if(!opened){json(res,409,{code:'ACCOUNT_HANDOFF_UNAVAILABLE'});return;}
+    const {browser,...payload}=opened;
+    setCookie(res,accountHandoffCookie,browser,15*60);
+    json(res,200,payload);return;
   }
   // Reject every anonymous trial request, even if a stale operator flag remains enabled.
   if(url.pathname.startsWith('/api/guest/')){
@@ -1347,15 +1391,34 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
   }
   const auth = await authorized(req);
   if (!auth) { json(res, 401, { code: 'LOGIN_REQUIRED' }); return; }
+  if(req.method==='POST'&&url.pathname.startsWith('/api/account/handoff/')){
+    if(!accountLinkingEnabled){json(res,404,{code:'NOT_FOUND'});return;}
+    if(!csrfAllowed(req,auth.raw)){json(res,403,{code:'FORBIDDEN'});return;}
+    const browser=cookie(req,accountHandoffCookie), session=sessionHash(auth.raw);
+    if(url.pathname==='/api/account/handoff/status'){
+      json(res,200,await accountHandoffStatus(authPool,browser,auth.accountId,session,sessionSecret));return;
+    }
+    if(url.pathname==='/api/account/handoff/cancel'){
+      await cancelAccountHandoff(authPool,browser,auth.accountId,session);
+      setCookie(res,accountHandoffCookie,'',0);
+      json(res,200,{status:'none'});return;
+    }
+    if(url.pathname==='/api/account/handoff/finalize'){
+      const done=await finalizeAccountHandoff(authPool,browser,auth.accountId,session);
+      if(!done){json(res,409,{code:'ACCOUNT_HANDOFF_MISMATCH'});return;}
+      if(done.purpose==='link')setCookie(res,accountHandoffCookie,'',0);
+      json(res,200,done);return;
+    }
+  }
   if (req.method === 'GET' && url.pathname === '/api/me') {
-    const dashboard = await loadDashboard(authPool, auth.accountId, meteringVerified);
+    const dashboard = await loadDashboard(authPool, auth.accountId, meteringVerified, Date.now(), process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes');
     let trialRequestStatus:string='NONE';
     if(trialEnabled&&auth.email){
       try{trialRequestStatus=await websiteVpnTrialStatus(billingPool,auth.accountId);}
       catch{trialRequestStatus='UNKNOWN';}
     }
     json(res,200,{ ...dashboard, trialRequestStatus, telegramProxyBonusEnabled:proxyBonusEnabled||wsProxyEnabled, wsProxyEnabled, appleDnsProfileEnabled, personalDnsEnabled:appleDnsProfileEnabled,
-      fiAwgRegistrationAvailable, identity:{provider:auth.email?'email':'telegram',email:auth.email,emailLinked:!!auth.email,telegramLinked:auth.telegramUserId!==null,yandexLinked:false}, csrf:csrfForSession(auth.raw,sessionSecret) }); return;
+      fiAwgRegistrationAvailable, accountLinkingEnabled, identity:{provider:auth.email?'email':'telegram',email:auth.email,emailLinked:!!auth.email,telegramLinked:auth.telegramUserId!==null,yandexLinked:false}, csrf:csrfForSession(auth.raw,sessionSecret) }); return;
   }
 
   async function issuePersonalDnsFromRequest(
@@ -1459,9 +1522,12 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     if((proxyBonusEnabled&&!routes)||(wsProxyEnabled&&!wsRoutes)){
       json(res,503,{code:'PROXY_BONUS_NOT_READY'});return;
     }
+    const proxyOwner=process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes'
+      ? await unifiedEntitlementOwner(authPool,auth.accountId,entitlementId) : auth.accountId;
+    if(!proxyOwner){json(res,404,{code:'PROXY_BONUS_NOT_ASSIGNED'});return;}
     const [mtBonus,wsBonus]=await Promise.all([
-      routes?loadCustomerProxyBonus(authPool,auth.accountId,entitlementId,process.env.WEB_DNS_MT_PROXY_BONUS_KEY??'',routes):Promise.resolve(null),
-      wsRoutes?loadCustomerWsProxy(authPool,auth.accountId,entitlementId,wsRoutes):Promise.resolve(null),
+      routes?loadCustomerProxyBonus(authPool,proxyOwner,entitlementId,process.env.WEB_DNS_MT_PROXY_BONUS_KEY??'',routes):Promise.resolve(null),
+      wsRoutes?loadCustomerWsProxy(authPool,proxyOwner,entitlementId,wsRoutes):Promise.resolve(null),
     ]);
     if(!mtBonus&&!wsBonus){json(res,404,{code:'PROXY_BONUS_NOT_ASSIGNED'});return;}
     json(res,200,{
@@ -1588,7 +1654,8 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedId))){
       json(res,400,{code:'INVALID_ENTITLEMENT'});return;
     }
-    const link=await issueSubscriptionLinkForAccount(authPool,auth.accountId,requestedId as string|undefined);
+    const link=await issueSubscriptionLinkForAccount(authPool,auth.accountId,requestedId as string|undefined,
+      process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes');
     if(!link){json(res,409,{code:'VPN_NOT_ACTIVE'});return;}
     json(res,200,{subscriptionUrl:link.link,expiresAt:link.expiresAt.toISOString()});
     return;
@@ -1605,7 +1672,9 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
       json(res,400,{code:'INVALID_ORDER'});return;
     }
     const order = await store.order(orderId);
-    if (!order || order.accountId !== auth.accountId) {
+    if (!order || (order.accountId !== auth.accountId &&
+        (process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED!=='yes' ||
+         !await unifiedAccountOwnsOrder(authPool,auth.accountId,order.id)))) {
       json(res,404,{code:'ORDER_NOT_FOUND'});return;
     }
     if (order.state !== 'PENDING' || order.provider !== 'yookassa') {
@@ -1637,9 +1706,6 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     const body = await bodyJson(req);
     // Web payment forms must receive the verified email from the session.
     // Telegram-only users link an email once; never trust buyer-supplied body.email.
-    if(!auth.email){
-      json(res,409,{code:'VERIFIED_EMAIL_REQUIRED'});return;
-    }
     const isRenewal=url.pathname==='/api/renew';
     const validTarget=typeof body.renewalTargetId==='string' &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.renewalTargetId);
@@ -1653,10 +1719,27 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
            !/^[A-Za-z0-9_-]{16,24}$/.test(body.inviteToken)))) {
       json(res,400,{code:'INVALID_CHECKOUT'});return;
     }
+    const handoffBrowser=accountLinkingEnabled?cookie(req,accountHandoffCookie):null;
+    const handoffOrder=handoffToken(handoffBrowser)
+      ?await authorizeHandoffCheckout(authPool,handoffBrowser,auth.accountId,sessionHash(auth.raw),body.planId)
+      :null;
+    if(handoffBrowser&&(!handoffOrder||handoffOrder.status==='blocked'||
+      (handoffOrder.status==='checkout'&&(isRenewal||body.inviteToken!==undefined)))){
+      json(res,409,{code:'ACCOUNT_HANDOFF_MISMATCH'});return;
+    }
     try {
+      const payer=process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes'
+        ? await resolveUnifiedCheckout(authPool,auth.accountId,
+          isRenewal ? body.renewalTargetId as string : undefined)
+        : {accountId:auth.accountId,email:auth.email};
+      if(!payer){json(res,404,{code:'RENEWAL_NOT_FOUND'});return;}
+      if(!payer.email){json(res,409,{code:'VERIFIED_EMAIL_REQUIRED'});return;}
+      if(handoffOrder?.status==='checkout'&&payer.accountId!==handoffOrder.accountId){
+        json(res,409,{code:'ACCOUNT_HANDOFF_MISMATCH'});return;
+      }
       const checkoutInput = {
-        accountId: auth.accountId, email:auth.email, planId: body.planId,
-        requestId: 'web:' + body.requestId,
+        accountId: payer.accountId, email:payer.email, planId: body.planId,
+        requestId: handoffOrder?.status==='checkout'?handoffOrder.requestId:'web:'+body.requestId,
         inviteToken: body.inviteToken as string|undefined,
         renewalTargetId: isRenewal ? body.renewalTargetId as string : undefined,
       };

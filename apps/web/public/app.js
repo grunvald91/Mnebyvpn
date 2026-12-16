@@ -6,6 +6,7 @@ const state = {
   loggedIn: false, csrf: '', busy: false, requestId: null, trialOffers: [],
   inviteToken: null, refreshing: false, renewalTargetId: null,
   telegramLoginEnabled:false,emailLoginEnabled:false,emailLinkMode:false,
+  accountLinkingEnabled:false,accountHandoff:null,handoffExpected:false,
   trialStatus:'NONE',trialRequestStatus:'NONE',activeTrialProducts:[],trialProduct:'vpn',hasPendingProvisioning:false,lastOrders:[],guestSubscriptionUrl:null,setupLoading:false,
   purchaseIntent:null,telegramProxyBonusEnabled:false,wsProxyEnabled:false,
   appleDnsProfileEnabled:false,personalDnsEnabled:false,paymentProvider:'yookassa',
@@ -746,6 +747,7 @@ async function verifyPendingOrderIfNeeded(payload){
 }
 function renderAccount(payload) {
   state.loggedIn=true;state.csrf=payload.csrf;
+  if(typeof payload.accountLinkingEnabled==='boolean')state.accountLinkingEnabled=payload.accountLinkingEnabled;
   state.telegramProxyBonusEnabled=payload.telegramProxyBonusEnabled===true;
   state.wsProxyEnabled=payload.wsProxyEnabled===true;
   state.appleDnsProfileEnabled=payload.appleDnsProfileEnabled===true;
@@ -759,7 +761,7 @@ function renderAccount(payload) {
   text('account-name','Мой аккаунт');
   text('account-subtitle','Защищённый вход · '+(payload.identity?.email||'Telegram'));
   state.trialRequestStatus=payload.trialRequestStatus||'NONE';
-  const accesses=payload.access||[];
+  const accesses=Array.isArray(payload.access)?payload.access:payload.entitlements||[];
   state.lastOrders=payload.orders||[];
   state.hasPendingProvisioning=['PENDING','WAITING'].includes(state.trialRequestStatus)||accesses.some(a=>a.state==='PAID_PENDING_PROVISIONING');
   const active=accesses.filter(a=>a.state==='ACTIVE' && a.secondsRemaining>0);
@@ -815,6 +817,7 @@ function renderLoggedOut() {
   // A session that expires or is revoked must not leave stale private data on
   // a shared browser screen. Keep the public catalog and selected product.
   state.loggedIn=false;state.csrf='';state.guestSubscriptionUrl=null;
+  if(state.handoffExpected&&!handoffOpening && state.accountHandoff)renderAccountHandoff('sign_in',state.accountHandoff);
   state.trialRequestStatus='NONE';state.activeTrialProducts=[];state.hasPendingProvisioning=false;state.lastOrders=[];state.trialProduct='vpn';
   state.telegramProxyBonusEnabled=false;
   state.wsProxyEnabled=false;
@@ -860,6 +863,7 @@ async function loadLoginOptions(){
   try{
     const data=await api('/api/auth/options');
     state.loginEnabled=data.loginEnabled===true;
+    if(typeof data.accountLinkingEnabled==='boolean')state.accountLinkingEnabled=data.accountLinkingEnabled;
     state.telegramLoginEnabled=data.telegramLoginEnabled===true;
     state.emailLoginEnabled=data.emailLoginEnabled===true;
     if(!state.loggedIn)syncLoginLinks();
@@ -968,8 +972,13 @@ function applyLinkOptions() {
       !document.getElementById('journey-payment-intro'))
     toast('Проверяем подтверждение оплаты. Возврат на сайт ещё не означает, что платёж получен.');
 }
-async function purchase() {
-  const plan=state.plans.find(p=>p.product===state.product&&p.durationDays===state.days);
+async function purchase({handoff=false}={}) {
+  if((handoff&&state.accountHandoff?.status!=='linked')||(!handoff&&state.handoffExpected)){
+    toast('Сначала завершите подтверждение в личном кабинете.');
+    return;
+  }
+  const plan=handoff?state.plans.find(p=>p.id===state.accountHandoff?.planId):
+    state.plans.find(p=>p.product===state.product&&p.durationDays===state.days);
   if(state.busy)return;
   if(!plan||!state.checkoutEnabled){
     checkoutError('Оплата этого тарифа пока недоступна.');return;
@@ -986,9 +995,9 @@ async function purchase() {
     // browsers do not expose randomUUID even though crypto.getRandomValues works.
     state.requestId ||= newRequestId();
     const payload={planId:plan.id,requestId:state.requestId};
-    if(state.inviteToken)payload.inviteToken=state.inviteToken;
-    if(state.renewalTargetId)payload.renewalTargetId=state.renewalTargetId;
-    const result=await api(state.renewalTargetId?'/api/renew':'/api/checkout',{
+    if(state.inviteToken&&!handoff)payload.inviteToken=state.inviteToken;
+    if(state.renewalTargetId&&!handoff)payload.renewalTargetId=state.renewalTargetId;
+    const result=await api(state.renewalTargetId&&!handoff?'/api/renew':'/api/checkout',{
       method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':state.csrf},
       body:JSON.stringify(payload),
     });
@@ -1004,7 +1013,12 @@ async function purchase() {
     // A visible, user-clickable fallback matters for WebViews that refuse
     // programmatic navigation after an asynchronous request.
     showPaymentLink(target.toString());
-    state.purchaseIntent={orderId:result.orderId,renewalTargetId:state.renewalTargetId||null};
+    if(handoff){
+      const fallback=byId('account-handoff-payment-link');
+      fallback.href=target.toString();
+      fallback.classList.remove('hidden');
+    }
+    state.purchaseIntent={orderId:result.orderId,renewalTargetId:handoff?null:state.renewalTargetId||null};
     try{sessionStorage.setItem('mnebyvpn-purchase-intent',JSON.stringify(state.purchaseIntent));}catch{}
     consumeReferral();
     state.requestId=null;
@@ -1022,6 +1036,7 @@ async function purchase() {
       VERIFIED_EMAIL_REQUIRED:'Перед оплатой подтвердите email в личном кабинете.',
     };
     const message=messages[error?.message] || 'Не удалось создать заказ или открыть оплату. Повторите попытку.';
+    if(handoff)text('account-handoff-message',message);
     checkoutError(message);toast(message);
   }finally{state.busy=false;renderPlan();}
 }
@@ -1151,7 +1166,7 @@ let pendingEmail=null;
 let pendingReviewCode=false;
 async function beginEmail(event){
   event.preventDefault();
-  if(!state.emailLoginEnabled)return;
+  if(!state.emailLoginEnabled||handoffOpening)return;
   const email=byId('email-input').value.trim().toLowerCase();
   if(!email)return;
   const button=byId('email-send-button');
@@ -1159,7 +1174,7 @@ async function beginEmail(event){
   text('email-status','Проверяем способ входа…');
   try{
     const payload={email};
-    if(state.loggedIn&&state.emailLinkMode)payload.link=true;
+    if(state.loggedIn&&state.emailLinkMode&&!state.handoffExpected)payload.link=true;
     const response=await api('/api/auth/email/start',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     pendingEmail=email;
@@ -1198,7 +1213,7 @@ async function finishEmail(event){
     try{
       const raw=sessionStorage.getItem('mnebyvpn-pending-trial');
       const product=sessionStorage.getItem('mnebyvpn-pending-trial-product');
-      if((raw==='1'||raw==='vpn')&&product!=='smart_dns'){
+      if(!state.handoffExpected&&(raw==='1'||raw==='vpn')&&product!=='smart_dns'){
         verifyPayload.trial='vpn';
         if(state.inviteToken)verifyPayload.trialInviteToken=state.inviteToken;
       }
@@ -1210,6 +1225,8 @@ async function finishEmail(event){
     // A poll started before the session cookie was issued may be stale.
     if(refreshInFlight)await refreshInFlight;
     await refresh();
+    await refreshAccountHandoff();
+    if(state.handoffExpected){byId('account').scrollIntoView({behavior:'smooth'});return;}
     await consumePendingTrial();
     // The trial sign-in screen shares this exact OTP flow with the cabinet.
     // Do not scroll to a hidden account after the trial wizard has opened.
@@ -1309,7 +1326,7 @@ byId('support-form').addEventListener('submit',submitSupport);
 supportStatus();
 refreshSupportTicket();
 setInterval(()=>{if(document.visibilityState==='visible')refreshSupportTicket();},15000);
-byId('buy-button').addEventListener('click',purchase);
+byId('buy-button').addEventListener('click',()=>void purchase());
 byId('trial-button').addEventListener('click',claimTrial);
 byId('purchase-refresh').addEventListener('click',()=>{
   lastVerifyAt=0;
@@ -1344,7 +1361,7 @@ function applyInitialSelectionFromUrl(){
 applyInitialSelectionFromUrl();
 applyLinkOptions();
 async function consumePendingTrial(){
-  if(state.loggedIn && (state.trialOffers.includes('vpn')||state.trialOffers.includes('smart_dns'))){
+  if(!state.handoffExpected&&state.loggedIn && (state.trialOffers.includes('vpn')||state.trialOffers.includes('smart_dns'))){
     let pending=null;
     try{
       const raw=sessionStorage.getItem('mnebyvpn-pending-trial');
@@ -1358,7 +1375,163 @@ async function consumePendingTrial(){
     }
   }
 }
-Promise.all([loadLoginOptions(),loadCatalog(),refresh()]).then(consumePendingTrial);
+
+const handoffMarker='mnebyvpn-account-handoff-open';
+let handoffOpening=false, handoffChecking=false, handoffFinishing=false;
+function rememberAccountHandoff(value){
+  state.handoffExpected=value;
+  try{
+    if(value)sessionStorage.setItem(handoffMarker,'1');
+    else sessionStorage.removeItem(handoffMarker);
+  }catch{}
+}
+function handoffPost(action,body={}){
+  const headers={'Content-Type':'application/json'};
+  if(state.csrf)headers['X-CSRF-Token']=state.csrf;
+  return api('/api/account/handoff/'+action,{method:'POST',headers,body:JSON.stringify(body)});
+}
+function verifiedTelegramConfirmation(raw){
+  try{
+    const url=new URL(raw);
+    const keys=[...url.searchParams.keys()];
+    if(url.origin==='https://t.me'&&!url.username&&!url.password&&
+       url.pathname.toLowerCase()==='/mnebyvpn_bot'&&!url.hash&&
+       keys.length===1&&keys[0]==='start'&&/^link_[A-Za-z0-9_-]{22}$/.test(url.searchParams.get('start')))
+      return url.href;
+  }catch{}
+  return '';
+}
+function renderAccountHandoff(status,details={}){
+  const card=byId('account-handoff');
+  const tg=byId('account-handoff-telegram');
+  const pay=byId('account-handoff-pay');
+  const paymentLink=byId('account-handoff-payment-link');
+  const finish=byId('account-handoff-finish');
+  const check=byId('account-handoff-check');
+  const cancel=byId('account-handoff-cancel');
+  tg.removeAttribute('href');
+  paymentLink.removeAttribute('href');
+  [tg,pay,paymentLink,finish,check,cancel].forEach(el=>el.classList.add('hidden'));
+  card.classList.toggle('hidden',status==='none');
+  if(status==='none')return;
+  const checkout=details.purpose==='checkout';
+  text('account-handoff-title',checkout?'Оплата из Telegram':'Сайт и Telegram');
+  const messages={
+    opening:'Проверяем одноразовую ссылку.',
+    email_verification_required:'Для этого действия подтвердите email кодом из письма. Если вы уже покупали на сайте, используйте ту же почту.',
+    sign_in:'Войдите по email. Если вы уже покупали на сайте, используйте ту же почту.',
+    confirm_in_telegram:'Подтвердите действие в боте, затем вернитесь сюда и нажмите «Проверить подтверждение». Код из письма в Telegram вводить не нужно.',
+    ready_to_finish:'Вы подтвердили оба входа. Подписки и история будут видны в одном кабинете. Старые ссылки и сроки не изменятся.',
+    linked:checkout?'Проверили аккаунт. Можно продолжить оплату выбранного в боте тарифа.':'Готово. Подписки доступны на сайте и в Telegram.',
+    account_mismatch:'В браузере открыт другой аккаунт. Выйдите и войдите в нужный, затем откройте исходную ссылку заново. Оплата пока не началась.',
+    unavailable:'Ссылка недоступна или срок истёк. Запросите новую ссылку в Telegram.',
+    retry:'Не удалось проверить состояние. Повторите ещё раз.',
+  };
+  text('account-handoff-message',messages[status]||messages.retry);
+  if(status==='ready_to_finish'&&Array.isArray(details.subscriptions)){
+    const labels=details.subscriptions.map(a=>Object.hasOwn(productNames,a?.product)?productNames[a.product]:null).filter(Boolean);
+    if(labels.length)text('account-handoff-message',messages.ready_to_finish+' Активные подписки: '+labels.join(', ')+'.');
+  }
+  if(status==='email_verification_required'){
+    state.emailLinkMode=true;
+    byId('email-auth-panel').classList.remove('hidden');
+  }
+  if(status==='confirm_in_telegram'){
+    const url=verifiedTelegramConfirmation(details.telegramUrl);
+    if(url){tg.href=url;tg.classList.remove('hidden');}
+    check.classList.remove('hidden');
+  }
+  if(status==='retry'&&state.loggedIn)check.classList.remove('hidden');
+  if(status==='ready_to_finish'){
+    finish.textContent=details.mergeRequired===false?'Подтвердить привязку':'Объединить аккаунты';
+    finish.classList.remove('hidden');
+  }
+  if(status==='linked'&&checkout&&typeof details.planId==='string'){
+    const plan=state.plans.find(p=>p.id===details.planId);
+    if(plan){
+      pay.textContent='Оплатить · '+formatMoney(plan.rubMinor);
+      text('account-handoff-message',productNames[plan.product]+' · '+plan.durationDays+' дн. Оплата будет записана в твой общий аккаунт.');
+      pay.classList.remove('hidden');
+    }else{
+      text('account-handoff-message','Выбранный тариф пока недоступен. Запросите новую ссылку в Telegram.');
+    }
+  }
+  if(state.loggedIn&&state.handoffExpected&&status!=='opening')cancel.classList.remove('hidden');
+}
+async function initializeAccountHandoff(){
+  const url=new URL(location.href);
+  const handoffFragment=url.hash.startsWith('#handoff=');
+  const token=handoffFragment?url.hash.slice('#handoff='.length):null;
+  const oauthConfirm=url.searchParams.get('link')==='confirm';
+  try{state.handoffExpected=sessionStorage.getItem(handoffMarker)==='1';}catch{}
+  if(token===null&&!oauthConfirm)return;
+  // Do not store the bearer or leave it in history during OTP or external navigation.
+  if(oauthConfirm)url.searchParams.delete('link');
+  url.hash='#account';
+  history.replaceState(history.state,'',url.pathname+url.search+url.hash);
+  rememberAccountHandoff(true);
+  if(token===null)return;
+  if(!/^[A-Za-z0-9_-]{22,128}$/.test(token)){
+    renderAccountHandoff('unavailable');return;
+  }
+  handoffOpening=true;
+  renderAccountHandoff('opening');
+  try{
+    const opened=await handoffPost('open',{token});
+    if(!['link','checkout'].includes(opened.purpose))throw Error('INVALID_HANDOFF');
+    state.accountHandoff=opened;
+    renderAccountHandoff('sign_in',opened);
+  }catch{renderAccountHandoff('unavailable');}
+  finally{handoffOpening=false;}
+}
+async function refreshAccountHandoff(){
+  if(!state.loggedIn||handoffOpening||handoffChecking||handoffFinishing||
+     (!state.accountLinkingEnabled&&!state.handoffExpected))return;
+  handoffChecking=true;
+  try{
+    const result=await handoffPost('status');
+    if(!['none','confirm_in_telegram','email_verification_required','ready_to_finish','linked','account_mismatch'].includes(result.status))
+      throw Error('INVALID_HANDOFF_STATE');
+    if(result.status==='none'&&state.handoffExpected){renderAccountHandoff('unavailable');return;}
+    state.accountHandoff=result;
+    rememberAccountHandoff(result.status!=='none'&&
+      (result.status!=='linked'||result.purpose==='checkout'));
+    renderAccountHandoff(result.status,result);
+  }catch(error){if(state.handoffExpected)renderAccountHandoff(error.status===404?'unavailable':'retry',state.accountHandoff||{});}
+  finally{handoffChecking=false;}
+}
+async function finalizeAccountHandoff(){
+  if(!state.loggedIn||state.accountHandoff?.status!=='ready_to_finish'||handoffFinishing)return;
+  handoffFinishing=true;
+  const button=byId('account-handoff-finish');
+  button.disabled=true;
+  try{
+    const result=await handoffPost('finalize');
+    if(result.status!=='linked')throw Error('MERGE_NOT_CONFIRMED');
+    state.accountHandoff=result;
+    rememberAccountHandoff(result.purpose==='checkout');
+    renderAccountHandoff('linked',result);
+    await refresh();
+  }catch{renderAccountHandoff('retry',state.accountHandoff);}
+  finally{button.disabled=false;handoffFinishing=false;}
+}
+byId('account-handoff-check').addEventListener('click',()=>void refreshAccountHandoff());
+byId('account-handoff-finish').addEventListener('click',()=>void finalizeAccountHandoff());
+byId('account-handoff-pay').addEventListener('click',()=>void purchase({handoff:true}));
+byId('account-handoff-cancel').addEventListener('click',async()=>{
+  if(handoffFinishing||handoffChecking)return;
+  try{
+    await handoffPost('cancel');
+    rememberAccountHandoff(false);state.accountHandoff=null;
+    renderAccountHandoff('none');
+  }catch{toast('Не удалось отменить действие. Откройте новую ссылку из Telegram или попробуйте ещё раз.');}
+});
+void initializeAccountHandoff().then(async()=>{
+  await Promise.all([loadLoginOptions(),loadCatalog(),refresh()]);
+  await refreshAccountHandoff();
+  await consumePendingTrial();
+});
+
 // Payment verification and provisioning can complete after the user returns.
 let pollTick=0;
 setInterval(()=>{
@@ -1373,6 +1546,9 @@ window.addEventListener('online',()=>{
 });
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
-    void Promise.all([refresh(),state.plans.length?Promise.resolve():loadCatalog()]).then(consumePendingTrial);
+    void Promise.all([refresh(),state.plans.length?Promise.resolve():loadCatalog()]).then(async()=>{
+      if(state.handoffExpected)await refreshAccountHandoff();
+      await consumePendingTrial();
+    });
   }
 });

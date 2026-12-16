@@ -10,6 +10,8 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {Pool} from 'pg';
+import {issueSubscriptionLinkForAccount} from '../../../packages/provisioning/src/subscription-links.ts';
+import {beginTelegramHandoff,confirmTelegramAccountLink} from '../../../packages/auth/src/account-handoff.ts';
 import {operatorReplyTarget,operatorWebsiteReply,sendTelegramBotApi,supportConfig,supportLimiter,telegramSupportSendWithRetry,validSupportText}
   from '../../../packages/support/src/telegram-relay.ts';
 import {
@@ -168,12 +170,14 @@ function privateActor(update:any):{id:number;messageId?:number;callbackId?:strin
     replied.text.startsWith(OWNER_DNS_EXPIRY_PROMPT)?replied.text:undefined;
   return {id:m.from.id,text:typeof m.text==='string'?m.text:'',replyToSupport,replyToDns,replyToDnsSearch,replyToOfflineSale,replyToOfflinePair,ownerDnsPrompt};
 }
+const accountLinkingEnabled=process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes';
+const linkEmailButtons:Button[][]=accountLinkingEnabled?[[{text:'🔗 Привязать email',callback_data:'account:email'}]]:[];
 async function packages(id:number){
   if(!store)throw new Error('DB unavailable');
-  const rows=await store.listUserPackages(id);
+  const rows=await store.listUserPackages(id,accountLinkingEnabled);
   if(!rows.length)return msg('🔐 Мои подключения\n\nПодписок пока нет. Начните с бесплатных 24 часов VPN.',
     [[{text:'🎁 Бесплатные 24 часа',callback_data:'trial:vpn'}],
-     [{text:'🌐 Выбрать VPN',callback_data:'nav:vpn'}],[homeButton]]);
+     [{text:'🌐 Выбрать VPN',callback_data:'nav:vpn'}],...linkEmailButtons,[homeButton]]);
   const items=rows.map((row,index)=>{
     const expiresAt=row.expiresAt instanceof Date?row.expiresAt:null;
     const effective=effectiveAccessState(row.state,expiresAt);
@@ -194,7 +198,10 @@ async function packages(id:number){
     '\n\nСрок пробного VPN не расходуется, пока узел не подтвердит выдачу.',
     [[{text:'🔁 Обновить',callback_data:'nav:status'},
       {text:'🔌 Подключить VPN',callback_data:'nav:connect'}],
-     [{text:'🌐 Тарифы VPN',callback_data:'nav:vpn'}],[homeButton]]);
+     ...(accountLinkingEnabled?rows.flatMap((row,index)=>
+       row.product==='vpn'&&effectiveAccessState(row.state,row.expiresAt)==='ACTIVE'
+         ?[[{text:'🔌 VPN '+(index+1)+' · ссылка',callback_data:'account:vpn:'+row.entitlementId}]]:[]):[]),
+     [{text:'🌐 Тарифы VPN',callback_data:'nav:vpn'}],...linkEmailButtons,[homeButton]]);
 }
 
 // All outgoing Bot API requests are server-only; no credential reaches HTML.
@@ -302,7 +309,9 @@ async function catalogPlansView(
     if([15,30,60,90].includes(days)&&matchingRub?.rubMinor){
       pair.push({
         text:'💳 ЮKassa · '+Math.round(matchingRub.rubMinor/100)+' ₽',
-        url:'https://mnebyvpn.site/?product='+product+'&days='+days,
+        ...(accountLinkingEnabled&&matchingRub.planId.length<=55
+          ?{callback_data:'buy:card:'+matchingRub.planId}
+          :{url:'https://mnebyvpn.site/?product='+product+'&days='+days}),
       });
     }
     options.push(pair);
@@ -312,7 +321,9 @@ async function catalogPlansView(
     if([15,30,60,90].includes(days)&&p.rubMinor){
       options.push([{
         text:'💳 '+days+' дн · ЮKassa '+Math.round(p.rubMinor/100)+' ₽',
-        url:'https://mnebyvpn.site/?product='+product+'&days='+days,
+        ...(accountLinkingEnabled&&p.planId.length<=55
+          ?{callback_data:'buy:card:'+p.planId}
+          :{url:'https://mnebyvpn.site/?product='+product+'&days='+days}),
       }]);
     }
   }
@@ -838,7 +849,7 @@ async function processUpdate(update:any){
        const listing=/^offsale:list:(0|[1-9][0-9]{0,3})$/.exec(actor.data??'');
        if(listing)return oneAction(actor,await listOfflineSales(pool,actor.id,dnsAdminId,
          Number(listing[1])));
-       const show=/^offsale:(show|links):([0-9a-f-]{36})$/.exec(actor.data??'');
+       const show=/^offsale:(show|links):([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.exec(actor.data??'');
        if(show)return oneAction(actor,await showOfflineSale(pool,actor.id,dnsAdminId,
          show[2],show[1]==='links',offlineDnsIssueEnabled,ownerLinkKey));
        return oneAction(actor,offlineSaleMenu());
@@ -913,6 +924,47 @@ async function processUpdate(update:any){
     else if(text==='/dns')action='nav:dns';
   }
   try {
+    if(accountLinkingEnabled&&pool&&store){
+      const telegramUserId=String(actor.id);
+      const start=!actor.callbackId&&/^\/start link_([A-Za-z0-9_-]{22})$/.exec(text);
+      if(start)return oneAction(actor,msg(
+        'Подтвердите объединение только если вы только что подтвердили свою почту на сайте MNEBYVPN. После объединения оба входа будут видеть ваши подписки.',
+        [[{text:'Подтвердить привязку',callback_data:'account:confirm:'+start[1]}],[homeButton]]));
+      const confirm=/^account:confirm:([A-Za-z0-9_-]{22})$/.exec(action);
+      if(confirm&&actor.callbackId){
+        const ok=await confirmTelegramAccountLink(pool,{telegramUserId,code:confirm[1]});
+        return oneAction(actor,msg(ok?'Telegram подтверждён. Вернитесь на сайт, чтобы завершить привязку.':
+          'Запрос не найден, уже использован или истёк. Начните привязку заново на сайте.',
+          [[{text:'🔐 Мои подписки',callback_data:'nav:status'}],...linkEmailButtons,[homeButton]]));
+      }
+      const vpn=/^account:vpn:([0-9a-f-]{36})$/.exec(action);
+      if(vpn&&actor.callbackId){
+        const {rows}=await pool.query(
+          'SELECT e.account_id FROM entitlements e WHERE e.id=$1::uuid '+
+          'AND e.account_id IN (SELECT public.mnebyvpn_account_member_ids(a.id) '+
+          'FROM accounts a WHERE a.telegram_user_id=$2)',[vpn[1],telegramUserId]);
+        const link=rows[0]?await issueSubscriptionLinkForAccount(pool,rows[0].account_id,vpn[1]):null;
+        if(!link)return oneAction(actor,msg('Подключение пока недоступно.',
+          [[{text:'🔐 Мои подписки',callback_data:'nav:status'}],[homeButton]]));
+        // Send a new message for each requested subscription; do not overwrite
+        // a different subscription's connection details in the existing card.
+        return {method:'sendMessage',chat_id:actor.id,...msg(
+          'В VPN-приложении выберите «Импорт из URL» и вставьте ссылку. Не пересылайте её.',
+          [[{text:'📋 Копировать ссылку',copy_text:{text:link.link}}],
+           [{text:'🔐 Мои подписки',callback_data:'nav:status'}]])};
+      }
+      const card=/^buy:card:([a-z0-9][a-z0-9_-]{0,54})$/.exec(action);
+      if(actor.callbackId&&(action==='account:email'||card)){
+        const purpose=card?'checkout':'link';
+        if(card&&!(await store.plans('yookassa')).some(p=>p.planId===card[1]&&p.rubMinor!==null))
+          return oneAction(actor,msg('Этот тариф недоступен. Выберите другой тариф.',[[homeButton]]));
+        const token=await beginTelegramHandoff(pool,{telegramUserId,purpose,planId:card?.[1]});
+        const url='https://mnebyvpn.site/#handoff='+encodeURIComponent(token);
+        return oneAction(actor,msg(card?'Проверьте тариф перед оплатой на сайте.':
+          'На сайте подтвердите почту кодом из письма, затем вернитесь в этот чат.',
+          [[{text:card?'Перейти к оформлению':'Подтвердить почту',url}],[homeButton]]));
+      }
+    }
     if(action==='nav:menu:legacy')
       return {method:'sendMessage',chat_id:actor.id,...main(actor.id)};
     // Bot API 10.4 widgets are restricted for general bots in production.
