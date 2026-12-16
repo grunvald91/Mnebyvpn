@@ -10,6 +10,7 @@
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {Pool} from 'pg';
+import {issueSubscriptionLinkForAccount} from '../../../packages/provisioning/src/subscription-links.ts';
 import {beginTelegramHandoff,confirmTelegramAccountLink} from '../../../packages/auth/src/account-handoff.ts';
 import {operatorReplyTarget,operatorWebsiteReply,sendTelegramBotApi,supportConfig,supportLimiter,telegramSupportSendWithRetry,validSupportText}
   from '../../../packages/support/src/telegram-relay.ts';
@@ -197,6 +198,9 @@ async function packages(id:number){
     '\n\nСрок пробного VPN не расходуется, пока узел не подтвердит выдачу.',
     [[{text:'🔁 Обновить',callback_data:'nav:status'},
       {text:'🔌 Подключить VPN',callback_data:'nav:connect'}],
+     ...(accountLinkingEnabled?rows.flatMap((row,index)=>
+       row.product==='vpn'&&effectiveAccessState(row.state,row.expiresAt)==='ACTIVE'
+         ?[[{text:'🔌 VPN '+(index+1)+' · ссылка',callback_data:'account:vpn:'+row.entitlementId}]]:[]):[]),
      [{text:'🌐 Тарифы VPN',callback_data:'nav:vpn'}],...linkEmailButtons,[homeButton]]);
 }
 
@@ -845,7 +849,7 @@ async function processUpdate(update:any){
        const listing=/^offsale:list:(0|[1-9][0-9]{0,3})$/.exec(actor.data??'');
        if(listing)return oneAction(actor,await listOfflineSales(pool,actor.id,dnsAdminId,
          Number(listing[1])));
-       const show=/^offsale:(show|links):([0-9a-f-]{36})$/.exec(actor.data??'');
+       const show=/^offsale:(show|links):([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.exec(actor.data??'');
        if(show)return oneAction(actor,await showOfflineSale(pool,actor.id,dnsAdminId,
          show[2],show[1]==='links',offlineDnsIssueEnabled,ownerLinkKey));
        return oneAction(actor,offlineSaleMenu());
@@ -932,6 +936,22 @@ async function processUpdate(update:any){
         return oneAction(actor,msg(ok?'Почта и Telegram привязаны.':
           'Запрос не найден, уже использован или истёк. Начните привязку заново на сайте.',
           [[{text:'🔐 Мои подписки',callback_data:'nav:status'}],...linkEmailButtons,[homeButton]]));
+      }
+      const vpn=/^account:vpn:([0-9a-f-]{36})$/.exec(action);
+      if(vpn&&actor.callbackId){
+        const {rows}=await pool.query(
+          'SELECT e.account_id FROM entitlements e WHERE e.id=$1::uuid '+
+          'AND e.account_id IN (SELECT public.mnebyvpn_account_member_ids(a.id) '+
+          'FROM accounts a WHERE a.telegram_user_id=$2)',[vpn[1],telegramUserId]);
+        const link=rows[0]?await issueSubscriptionLinkForAccount(pool,rows[0].account_id,vpn[1]):null;
+        if(!link)return oneAction(actor,msg('Подключение пока недоступно.',
+          [[{text:'🔐 Мои подписки',callback_data:'nav:status'}],[homeButton]]));
+        // Send a new message for each requested subscription; do not overwrite
+        // a different subscription's connection details in the existing card.
+        return {method:'sendMessage',chat_id:actor.id,...msg(
+          'В VPN-приложении выберите «Импорт из URL» и вставьте ссылку. Не пересылайте её.',
+          [[{text:'📋 Копировать ссылку',copy_text:{text:link.link}}],
+           [{text:'🔐 Мои подписки',callback_data:'nav:status'}]])};
       }
       const card=/^buy:card:([a-z0-9][a-z0-9_-]{0,54})$/.exec(action);
       if(actor.callbackId&&(action==='account:email'||card)){
