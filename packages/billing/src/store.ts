@@ -314,7 +314,7 @@ export class PgBillingStore {
   }
 
   /** No bearer IPv6, VPN credentials, profile URLs or personally sensitive traffic history. */
-  async listUserPackages(telegramUserId:number):Promise<Array<{
+  async listUserPackages(telegramUserId:number, unified=false):Promise<Array<{
     product:'vpn'|'smart_dns'; state:string; expiresAt:Date|null;
     quotaLimitBytes:bigint|null; quotaUsedBytes:bigint;
   }>> {
@@ -322,7 +322,9 @@ export class PgBillingStore {
     const {rows}=await this.pool.query(
       `SELECT e.product,e.state,e.expires_at,e.quota_limit_bytes,e.quota_used_bytes
         FROM entitlements e JOIN accounts a ON a.id=e.account_id
-        WHERE a.telegram_user_id=$1 ORDER BY e.starts_at DESC LIMIT 20`,[String(telegramUserId)]);
+        WHERE ${unified
+          ?'a.id IN (SELECT public.mnebyvpn_account_member_ids(owner.id) FROM accounts owner WHERE owner.telegram_user_id=$1)'
+          :'a.telegram_user_id=$1'} ORDER BY e.starts_at DESC LIMIT 20`,[String(telegramUserId)]);
     return rows.map(r=>({
       product:r.product,state:r.state,expiresAt:r.expires_at,
       quotaLimitBytes:r.quota_limit_bytes===null?null:BigInt(r.quota_limit_bytes),
