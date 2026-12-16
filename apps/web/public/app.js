@@ -1177,6 +1177,10 @@ async function beginEmail(event){
     if(state.loggedIn&&state.emailLinkMode&&!state.handoffExpected)payload.link=true;
     const response=await api('/api/auth/email/start',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(response.accountHandoff===true){
+      state.accountHandoff={purpose:'link'};
+      rememberAccountHandoff(true);
+    }
     pendingEmail=email;
     pendingReviewCode=response.status==='REVIEW_CODE_REQUIRED';
     const codeInput=byId('email-code-input');

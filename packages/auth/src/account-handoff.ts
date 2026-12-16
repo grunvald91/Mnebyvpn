@@ -49,6 +49,15 @@ export async function openAccountHandoff(db:Db, token:unknown){
   return r.rows[0]?{browser,...details(r.rows[0])}:null;
 }
 
+export async function beginWebsiteTelegramEmailLink(db:Db,telegramUserId:string):Promise<string>{
+  if(!subject(telegramUserId))throw Error('INVALID_ACCOUNT_HANDOFF');
+  const browser=fresh();
+  await db.query('INSERT INTO public.mnebyvpn_account_handoffs '+
+    "(token_hash,browser_hash,telegram_id,purpose) VALUES($1,$2,$3,'link')",
+    [digest(fresh()),digest(browser),telegramUserId]);
+  return browser;
+}
+
 export async function beginOAuthAccountLink(db:Db,options:{
   telegramUserId:string;emailAccountId:string;sessionHash:string;
 }):Promise<string>{

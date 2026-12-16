@@ -8,7 +8,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {Pool} from 'pg';
 import {PgVpnTrialReadyQueue,TelegramTrialReadySender,processVpnTrialReadyNotices}
   from '../../../packages/notifications/src/vpn-trial-ready.ts';
-import {PgVpnPurchaseNoticeQueue,TelegramBotPurchaseSender} from '../../../packages/notifications/src/vpn-purchase.ts';
+import {PgVpnPurchaseNoticeQueue,TelegramBotPurchaseSender,unifiedNoticeCutoff} from '../../../packages/notifications/src/vpn-purchase.ts';
 import {notificationBotToken,runVpnPurchaseNoticeLoop} from './vpn-provisioning-worker.ts';
 
 /** A new trial's node ACK is usually observable within a few seconds. */
@@ -49,7 +49,7 @@ async function main():Promise<void>{
     await pool.query('SELECT 1 FROM vpn_trial_ready_notifications LIMIT 1');
     const token=notificationBotToken();
     await Promise.all([
-      runVpnPurchaseNoticeLoop(new PgVpnPurchaseNoticeQueue(pool),
+      runVpnPurchaseNoticeLoop(new PgVpnPurchaseNoticeQueue(pool,unifiedNoticeCutoff(process.env)),
         new TelegramBotPurchaseSender(token),stop.signal),
       runVpnTrialReadyLoop(new PgVpnTrialReadyQueue(pool),
         new TelegramTrialReadySender(token),stop.signal),

@@ -45,7 +45,7 @@ import {
 } from '../../../packages/web/src/security.ts';
 import { resolveUnifiedCheckout, unifiedAccountOwnsOrder, unifiedEntitlementOwner } from '../../../packages/web/src/unified-customer-access.ts';
 import { loadDashboard } from '../../../packages/web/src/dashboard.ts';
-import {accountHandoffStatus,authorizeHandoffCheckout,beginOAuthAccountLink,bindHandoffEmail,
+import {accountHandoffStatus,authorizeHandoffCheckout,beginOAuthAccountLink,beginWebsiteTelegramEmailLink,bindHandoffEmail,
   cancelAccountHandoff,finalizeAccountHandoff,handoffToken,openAccountHandoff}
   from '../../../packages/auth/src/account-handoff.ts';
 import {
@@ -551,13 +551,18 @@ async function emailStart(req:IncomingMessage,res:ServerResponse):Promise<void>{
     json(res,200,{status:'REVIEW_CODE_REQUIRED',codeLength:8});
     return;
   }
+  const startPairedEmail=Boolean(accountLinkingStartEnabled&&current&&!current.email&&current.telegramUserId);
   const result=await beginEmailCode(authPool,{
-    email,ip:sourceAddress(req),linkAccountId:current?.accountId??null,
+    email,ip:sourceAddress(req),linkAccountId:startPairedEmail?null:current?.accountId??null,
     secret:sessionSecret,gatewaySecret:mailGatewaySecret,
   });
   if(result==='RATE_LIMIT'){json(res,429,{code:'EMAIL_RATE_LIMIT'});return;}
   if(result==='FAILED'){json(res,503,{code:'EMAIL_NOT_SENT'});return;}
-  json(res,200,{status:'CODE_SENT',expiresInSeconds:600});
+  if(startPairedEmail&&current?.telegramUserId){
+    const browser=await beginWebsiteTelegramEmailLink(authPool,String(current.telegramUserId));
+    setCookie(res,accountHandoffCookie,browser,15*60);
+  }
+  json(res,200,{status:'CODE_SENT',expiresInSeconds:600,...(startPairedEmail?{accountHandoff:true}:{})});
 }
 async function emailVerify(req:IncomingMessage,res:ServerResponse):Promise<void>{
   if(!emailLoginEnabled){json(res,503,{code:'EMAIL_LOGIN_NOT_READY'});return;}
@@ -1361,7 +1366,8 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
   // Login availability must remain readable even when the billing catalog
   // is temporarily unavailable (do not require a pricing DB query).
   if (req.method === 'GET' && url.pathname === '/api/auth/options') {
-    json(res,200,{loginEnabled,telegramLoginEnabled,emailLoginEnabled,accountLinkingEnabled});
+    json(res,200,{loginEnabled,telegramLoginEnabled,emailLoginEnabled,
+      ...(accountLinkingEnabled?{accountLinkingEnabled:true}:{})});
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/plans') {
