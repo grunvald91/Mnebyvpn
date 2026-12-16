@@ -24,9 +24,11 @@ BEGIN
  IF public.mnebyvpn_merge_accounts(t,e) IS NOT NULL
  OR public.mnebyvpn_merge_accounts(z,t) IS NOT NULL THEN
    RAISE EXCEPTION 'incorrect provider role accepted'; END IF;
- IF public.mnebyvpn_merge_accounts(e,t) IS DISTINCT FROM e
- OR public.mnebyvpn_merge_accounts(e,t) IS DISTINCT FROM e
- OR public.mnebyvpn_account_canonical_id(t) IS DISTINCT FROM e
+ IF public.mnebyvpn_merge_accounts(e,t) IS DISTINCT FROM e THEN
+   RAISE EXCEPTION 'could not merge verified identities'; END IF;
+ IF public.mnebyvpn_merge_accounts(e,t) IS DISTINCT FROM e THEN
+   RAISE EXCEPTION 'merge not replayable'; END IF;
+ IF public.mnebyvpn_account_canonical_id(t) IS DISTINCT FROM e
  OR public.mnebyvpn_account_canonical_id(e) IS DISTINCT FROM e
  OR public.mnebyvpn_account_telegram_id(e) IS DISTINCT FROM 989398979590::bigint
  OR public.mnebyvpn_account_telegram_id(t) IS DISTINCT FROM 989398979590::bigint
