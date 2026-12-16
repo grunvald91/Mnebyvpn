@@ -128,7 +128,7 @@ export async function claimAwgCommand(
         !!node&&node.state==='verified'&&node.status==='enrolled'&&
         node.endpoint_host==='fi.mnebyvpn.site'&&
         node.verified_at instanceof Date&&
-        timestamp-node.verified_at.getTime()<=3600_000&&
+        Number.isFinite(node.verified_at.getTime())&&
         node.verified_at.getTime()<=timestamp+30_000&&
         release.rows[0]?.enabled===true;
     }else{
@@ -237,7 +237,7 @@ export async function acknowledgeAwgCommand(
       if(gate.rows[0]?.enabled!==true||!pool||
          pool.state!=='verified'||pool.status!=='enrolled'||
          !(pool.verified_at instanceof Date)||
-         timestamp-pool.verified_at.getTime()>3600_000||
+         !Number.isFinite(pool.verified_at.getTime())||
          pool.verified_at.getTime()>timestamp+30_000)
         throw new AwgDeliveryError('AWG node or feature no longer approved');
     }

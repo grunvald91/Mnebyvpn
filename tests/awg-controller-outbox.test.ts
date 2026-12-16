@@ -29,7 +29,7 @@ const signed:SignedAwgLease={
 function deliveryDb(args:{
   active?:boolean;release?:boolean;enrolled?:boolean;
   nodeReceiptValid?:boolean;currentRevision?:number;
-  older?:boolean;revoked?:boolean;billingRevision?:number;verified?:boolean;
+  older?:boolean;revoked?:boolean;billingRevision?:number;verified?:boolean;proofAge?:number;
 }={}){
   const statements:string[]=[];
   const client={
@@ -55,7 +55,7 @@ function deliveryDb(args:{
         }]};
       if(sql.startsWith('SELECT state,verified_at,endpoint_host,status'))
         return {rows:[{
-          state:'verified',verified_at:new Date(now.getTime()-2000),
+          state:'verified',verified_at:new Date(now.getTime()-(args.proofAge??2000)),
           endpoint_host:'fi.mnebyvpn.site',
           status:args.enrolled===false?'planned':'enrolled',
         }]};
@@ -87,7 +87,7 @@ function deliveryDb(args:{
         return {rows:[{
           state:args.verified===false?'degraded':'verified',
           status:args.enrolled===false?'disabled':'enrolled',
-          verified_at:new Date(now.getTime()-2000),
+          verified_at:new Date(now.getTime()-(args.proofAge??2000)),
         }]};
       return {rows:[],rowCount:1};
     },
@@ -173,4 +173,16 @@ test('outbox never acknowledges based on untrusted success boolean',async()=>{
   await assert.rejects(acknowledgeAwgCommand(db as never,{
     outboxId:'7',receipt:{} as never,
   },now));
+});
+
+test('overdue probes do not block dispatch and signed ACK; invalid proof still blocks both',async()=>{
+  const late={proofAge:4*3600_000};
+  assert.equal((await claimAwgCommand(deliveryDb(late).db as never,controllerPrivate,now))?.outboxId,'7');
+  assert.equal((await acknowledgeAwgCommand(deliveryDb(late).db as never,
+    {outboxId:'7',receipt:receipt()},now)).acknowledged,true);
+  for(const proofAge of [-31_000,NaN]){
+    const {db}=deliveryDb({proofAge});
+    assert.equal(await claimAwgCommand(db as never,controllerPrivate,now),null);
+    await assert.rejects(acknowledgeAwgCommand(db as never,{outboxId:'7',receipt:receipt()},now));
+  }
 });

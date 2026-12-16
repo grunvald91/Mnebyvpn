@@ -13,7 +13,7 @@ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 function fakeDb(options:{
   entitled?:boolean;enrolled?:boolean;verified?:boolean;
   released?:boolean;existing?:boolean;expired?:boolean;
-  expiresDays?:number;pgBigint?:boolean;
+  expiresDays?:number;pgBigint?:boolean;proofAge?:number;
 }={}){
   const queries:string[]=[];
   const client={
@@ -31,7 +31,7 @@ function fakeDb(options:{
           node_id:'fi-test-01',endpoint_host:'fi.mnebyvpn.site',
           state:options.verified===false?'staged':'verified',
           subnet_cidr:'10.73.91.0/24',
-          verified_at:new Date(NOW.getTime()-30000),
+          verified_at:new Date(NOW.getTime()-(options.proofAge??30000)),
           server_public_key:KEY,
         }]};
       if(sql.startsWith('SELECT enabled FROM vpn_release_flags'))
@@ -158,4 +158,16 @@ test('PostgreSQL int8 billing revision is accepted exactly, never rounded',async
   },privateKey,NOW);
   assert.equal(result.staged,true);
   assert(queries.includes('COMMIT'));
+});
+
+test('a late probe does not prevent signing, but a future or invalid proof does',async()=>{
+  for(const [proofAge,accepted] of [[4*3600_000,true],[-31_000,false],[NaN,false]] as const){
+    const {db}=fakeDb({proofAge});
+    const result=stageAwgGrant(db as never,{
+      nodeId:'fi-test-01',entitlementId:ENTITLEMENT,
+      peerPublicKey:KEY,expectedBillingRevision:7,
+    },privateKey,NOW);
+    if(accepted)assert.equal((await result).staged,true);
+    else await assert.rejects(result);
+  }
 });

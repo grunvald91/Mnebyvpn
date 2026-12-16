@@ -60,7 +60,7 @@ test('FI public-key registration is session scoped, one-device and fails closed'
       'node_id,endpoint_host,server_public_key,subnet_cidr,state,'+
       'external_e2e_proof_sha256,verified_at) '+
       "VALUES($1,'fi.mnebyvpn.site',$2,'10.73.91.0/24','verified',"+
-      "$3,clock_timestamp())",
+      "$3,clock_timestamp()-interval '4 hours')",
       [FI,KEY(),'a'.repeat(64)]);
     const query='SELECT website_request_fi_awg_device($1,$2::uuid,$3) AS result';
     await c.query('SET LOCAL ROLE '+role);
@@ -68,9 +68,18 @@ test('FI public-key registration is session scoped, one-device and fails closed'
     assert.equal(r.rows[0].result,'DENY_ACCESS','Release stays off by default');
     await c.query('RESET ROLE');
     await c.query("UPDATE vpn_release_flags SET enabled=true WHERE feature='vpn_awg_clients'");
+    const auto='SELECT public.awg_controller_enqueue_fi_subscription($1::uuid,$2::text,$3::bigint) AS queued';
+    await c.query('SAVEPOINT auto_enrollment');
+    await c.query("UPDATE vpn_awg_node_pools SET state='degraded' WHERE node_id=$1",[FI]);
+    assert.equal((await c.query(auto,[entitlement,key,11])).rows[0].queued,false);
+    await c.query("UPDATE vpn_awg_node_pools SET state='verified' WHERE node_id=$1",[FI]);
+    await c.query('SET LOCAL ROLE mnebyvpn_awg_delivery');
+    assert.equal((await c.query(auto,[entitlement,key,11])).rows[0].queued,true,
+      'Automatic issuance survives overdue probe for the verified FI node');
+    await c.query('ROLLBACK TO SAVEPOINT auto_enrollment');
     await c.query('SET LOCAL ROLE '+role);
     r=await c.query(query,[sessionSha,entitlement,key]);
-    assert.equal(r.rows[0].result,'QUEUED');
+    assert.equal(r.rows[0].result,'QUEUED','Existing node proof remains usable if the scheduled check is late');
     assert.equal((await c.query(query,[sessionSha,entitlement,key])).rows[0].result,'QUEUED');
     assert.equal((await c.query(query,[sessionSha,entitlement,foreign])).rows[0].result,'DENY_BOUND');
     assert.equal((await c.query(query,['e'.repeat(64),entitlement,key])).rows[0].result,'DENY_ACCESS');

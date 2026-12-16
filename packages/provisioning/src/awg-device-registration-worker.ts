@@ -148,7 +148,6 @@ export async function enqueueFiAwgActiveSubscriptions(
     'JOIN vpn_awg_node_pools p ON '+
     "p.node_id='fi-test-01' AND p.state='verified' "+
     "AND p.endpoint_host='fi.mnebyvpn.site' "+
-    "AND p.verified_at>clock_timestamp()-interval '1 hour' "+
     "AND p.verified_at<=clock_timestamp()+interval '30 seconds' "+
     'JOIN vpn_node_enrollment_inventory n ON '+
     "n.node_id=p.node_id AND n.status='enrolled' "+
@@ -168,7 +167,7 @@ export async function enqueueFiAwgActiveSubscriptions(
     const identity=deriveSubscriptionAwgIdentity(candidate.entitlement_id,identityRoot);
     // The RU188 worker has no direct INSERT grant on the public-key queue.
     // Call the narrow SECURITY DEFINER gateway which rechecks canonical
-    // active billing, signed node freshness and existing peer ownership.
+    // active billing, previously verified node and existing peer ownership.
     const result=await db.query<{queued:boolean}>(
       'SELECT public.awg_controller_enqueue_fi_subscription('+
       '$1::uuid,$2::text,$3::bigint) AS queued',
