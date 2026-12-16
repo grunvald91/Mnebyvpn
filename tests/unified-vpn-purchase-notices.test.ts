@@ -22,7 +22,7 @@ test('verified purchase notices require feature flag and a strict explicit UTC c
 test('legacy Prodamus stays active even if unified account migration is not enabled',async()=>{
   const {db,calls}=fakePool(); const queue=new PgVpnPurchaseNoticeQueue(db);
   await queue.discover(); await queue.reserve(); await queue.discardStale();
-  assert.ok(calls.every(({sql,params})=>!sql.includes('mnebyvpn_account_pairs')&&params.length===0));
+  assert.ok(calls.every(({sql,params})=>!sql.includes('mnebyvpn_purchase_notice_pair')&&params.length===0));
   assert.match(calls[0].sql,/o.provider='prodamus'/);
 });
 test('new notices require verified capture, rollout and pairing before paid; retry is idempotent',async()=>{
@@ -33,7 +33,7 @@ test('new notices require verified capture, rollout and pairing before paid; ret
   for(const {sql} of calls.slice(0,4)){
     assert.match(sql,/provider_captures c ON c.order_id=o.id AND c.provider=o.provider/);
     assert.match(sql,/o.provider IN \('prodamus','yookassa'\)/);
-    assert.match(sql,/c.created_at>=pair.created_at/);
+    assert.match(sql,/c.created_at>=paired.created_at/);
   }
   assert.match(calls[0].sql,/ON CONFLICT\(order_id,kind\) DO NOTHING/);
   assert.match(calls[1].sql,/p.applied_revision=e.revision/);

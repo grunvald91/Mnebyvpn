@@ -45,13 +45,12 @@ export class PgVpnPurchaseNoticeQueue {
     ?`((o.provider='prodamus' AND a.telegram_user_id IS NOT NULL) OR
         (o.provider IN ('prodamus','yookassa') AND o.created_at>=${bind}::timestamptz
           AND c.created_at>=${bind}::timestamptz
-          AND (a.telegram_user_id IS NOT NULL OR c.created_at>=pair.created_at)))`
+          AND (a.telegram_user_id IS NOT NULL OR c.created_at>=paired.created_at)))`
     :"o.provider='prodamus'";}
   private get recipient():string{return this.cutoff?
     'COALESCE(a.telegram_user_id,paired.telegram_user_id)::text':'a.telegram_user_id::text';}
   private get pairJoin():string{return this.cutoff?
-    'LEFT JOIN public.mnebyvpn_account_pairs pair ON pair.email_account_id=a.id '+
-    'LEFT JOIN accounts paired ON paired.id=pair.telegram_account_id':'';}
+    'LEFT JOIN LATERAL public.mnebyvpn_purchase_notice_pair(a.id) paired ON true':'';}
 
   /** Discovery is idempotent and observes only verified provider captures. */
   async discover():Promise<number>{
