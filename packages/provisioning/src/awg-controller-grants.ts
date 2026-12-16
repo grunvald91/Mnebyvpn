@@ -149,9 +149,9 @@ export async function stageAwgGrant(
        !/^[a-z]{2}\.mnebyvpn\.site$/.test(pool.endpoint_host)||
        !validKey(pool.server_public_key)||
        !(pool.verified_at instanceof Date)||
-       now.getTime()-pool.verified_at.getTime()>60*60*1000||
+       !Number.isFinite(pool.verified_at.getTime())||
        pool.verified_at.getTime()>now.getTime()+30000)
-      throw new AwgControllerError('Node not recently verified or enrolled');
+      throw new AwgControllerError('Node not verified or enrolled');
     const prefix=approvedSubnet(pool.subnet_cidr);
     if(pool.endpoint_host!=='fi.mnebyvpn.site')
       throw new AwgControllerError('Client AWG subnet mapping not yet verified');
