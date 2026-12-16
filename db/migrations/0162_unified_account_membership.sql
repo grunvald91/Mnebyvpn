@@ -95,7 +95,7 @@ DO $permissions$
 DECLARE r text;
 BEGIN
   FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN
-    ('mnebyvpn_site_auth','mnebyvpn_stage','mnebyvpn_site_billing','mnebyvpn_bot')
+    ('mnebyvpn_site_auth','mnebyvpn_stage','mnebyvpn_site_pay','mnebyvpn_sub_ro','mnebyvpn_bot')
   LOOP
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.mnebyvpn_account_canonical_id(uuid),
     public.mnebyvpn_account_member_ids(uuid), public.mnebyvpn_account_telegram_id(uuid) TO %I',r);
