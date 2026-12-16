@@ -5,7 +5,7 @@ CREATE TABLE public.mnebyvpn_account_handoffs (
   token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   browser_hash text UNIQUE CHECK (browser_hash ~ '^[0-9a-f]{64}$'),
   confirm_hash text UNIQUE CHECK (confirm_hash ~ '^[0-9a-f]{64}$'),
-  telegram_id bigint NOT NULL CHECK (telegram_id BETWEEN 1 AND 9007199254740991),
+  telegram_id bigint CHECK (telegram_id BETWEEN 1 AND 9007199254740991),
   purpose text NOT NULL CHECK (purpose IN ('link','checkout')),
   plan_id text CHECK (plan_id ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
   email_account_id uuid REFERENCES public.accounts(id),
@@ -17,6 +17,8 @@ CREATE TABLE public.mnebyvpn_account_handoffs (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   expires_at timestamptz NOT NULL DEFAULT (clock_timestamp()+interval '15 minutes'),
   CHECK ((purpose='checkout')=(plan_id IS NOT NULL)),
+  CHECK (telegram_id IS NOT NULL OR (purpose='link' AND browser_hash IS NOT NULL
+    AND confirm_hash IS NOT NULL AND email_account_id IS NOT NULL AND telegram_confirmed_at IS NULL)),
   CHECK ((email_account_id IS NULL)=(web_session_hash IS NULL)),
   CHECK ((finalized_at IS NULL)=(canonical_id IS NULL))
 );
@@ -51,8 +53,10 @@ $$;
 CREATE FUNCTION public.mnebyvpn_confirm_tg_handoff(bigint,text)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
   WITH changed AS (
-    UPDATE public.mnebyvpn_account_handoffs SET telegram_confirmed_at=clock_timestamp()
-    WHERE telegram_id=$1 AND confirm_hash=$2 AND email_account_id IS NOT NULL
+    UPDATE public.mnebyvpn_account_handoffs
+    SET telegram_confirmed_at=clock_timestamp(),telegram_id=COALESCE(telegram_id,$1)
+    WHERE $1 BETWEEN 1 AND 9007199254740991 AND (telegram_id=$1 OR telegram_id IS NULL)
+      AND confirm_hash=$2 AND email_account_id IS NOT NULL
       AND browser_hash IS NOT NULL AND cancelled_at IS NULL
       AND finalized_at IS NULL AND expires_at>clock_timestamp()
       AND telegram_confirmed_at IS NULL
@@ -127,7 +131,7 @@ BEGIN
   END IF;
   IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='mnebyvpn_site_auth') THEN
     GRANT SELECT ON public.mnebyvpn_account_handoffs TO mnebyvpn_site_auth;
-    GRANT INSERT(token_hash,browser_hash,telegram_id,purpose,plan_id,email_account_id,
+    GRANT INSERT(token_hash,browser_hash,confirm_hash,telegram_id,purpose,plan_id,email_account_id,
       web_session_hash,telegram_confirmed_at) ON public.mnebyvpn_account_handoffs TO mnebyvpn_site_auth;
     GRANT UPDATE(browser_hash,confirm_hash,email_account_id,web_session_hash,cancelled_at)
       ON public.mnebyvpn_account_handoffs TO mnebyvpn_site_auth;

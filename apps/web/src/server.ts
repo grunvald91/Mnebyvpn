@@ -45,7 +45,7 @@ import {
 } from '../../../packages/web/src/security.ts';
 import { resolveUnifiedCheckout, unifiedAccountOwnsOrder, unifiedEntitlementOwner } from '../../../packages/web/src/unified-customer-access.ts';
 import { loadDashboard } from '../../../packages/web/src/dashboard.ts';
-import {accountHandoffStatus,authorizeHandoffCheckout,beginOAuthAccountLink,beginWebsiteTelegramEmailLink,bindHandoffEmail,
+import {accountHandoffStatus,authorizeHandoffCheckout,beginOAuthAccountLink,beginWebsiteTelegramEmailLink,beginWebsiteTelegramLink,bindHandoffEmail,
   cancelAccountHandoff,finalizeAccountHandoff,handoffToken,openAccountHandoff}
   from '../../../packages/auth/src/account-handoff.ts';
 import {
@@ -1401,6 +1401,16 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     if(!accountLinkingEnabled){json(res,404,{code:'NOT_FOUND'});return;}
     if(!csrfAllowed(req,auth.raw)){json(res,403,{code:'FORBIDDEN'});return;}
     const browser=cookie(req,accountHandoffCookie), session=sessionHash(auth.raw);
+    if(url.pathname==='/api/account/handoff/from-website'){
+      if(!accountLinkingStartEnabled||!auth.email||auth.telegramUserId!==null||
+        await isReviewAccount(authPool,auth.accountId)){
+        json(res,409,{code:'ACCOUNT_HANDOFF_NOT_AVAILABLE'});return;
+      }
+      const opened=await beginWebsiteTelegramLink(authPool,{emailAccountId:auth.accountId,
+        sessionHash:session,secret:sessionSecret});
+      setCookie(res,accountHandoffCookie,opened,15*60);
+      json(res,200,await accountHandoffStatus(authPool,opened,auth.accountId,session,sessionSecret));return;
+    }
     if(url.pathname==='/api/account/handoff/status'){
       json(res,200,await accountHandoffStatus(authPool,browser,auth.accountId,session,sessionSecret));return;
     }

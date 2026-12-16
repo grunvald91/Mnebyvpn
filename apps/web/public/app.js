@@ -773,7 +773,7 @@ function renderAccount(payload) {
   renderAccess(accesses);renderOrders(payload.orders||[]);
   renderPurchaseResult(payload);
   byId('link-email').classList.toggle('hidden',!state.emailLoginEnabled||payload.identity?.emailLinked);
-  byId('link-telegram').classList.toggle('hidden',!state.telegramLoginEnabled||payload.identity?.telegramLinked);
+  byId('link-telegram').classList.toggle('hidden',!(state.telegramLoginEnabled||state.accountLinkingEnabled)||payload.identity?.telegramLinked);
   if(!state.emailLinkMode)byId('email-auth-panel').classList.add('hidden');
   // Never show a stale bearer subscription on a different account.
   if(!accesses.some(a=>a.product==='vpn' && a.state==='ACTIVE' && a.secondsRemaining>0)){
@@ -1434,7 +1434,9 @@ function renderAccountHandoff(status,details={}){
   text('account-handoff-message',messages[status]||messages.retry);
   if(status==='ready_to_finish'&&Array.isArray(details.subscriptions)){
     const labels=details.subscriptions.map(a=>Object.hasOwn(productNames,a?.product)?productNames[a.product]:null).filter(Boolean);
-    if(labels.length)text('account-handoff-message',messages.ready_to_finish+' Активные подписки: '+labels.join(', ')+'.');
+    const destination=/^[0-9]{1,4}$/.test(details.telegramHint||'')?' Telegram: ID оканчивается на '+details.telegramHint+'.':'';
+    text('account-handoff-message',messages.ready_to_finish+destination+
+      (labels.length?' Активные подписки: '+labels.join(', ')+'.':''));
   }
   if(status==='email_verification_required'){
     state.emailLinkMode=true;
@@ -1519,6 +1521,20 @@ async function finalizeAccountHandoff(){
   }catch{renderAccountHandoff('retry',state.accountHandoff);}
   finally{button.disabled=false;handoffFinishing=false;}
 }
+byId('link-telegram').addEventListener('click',async(event)=>{
+  if(!state.accountLinkingEnabled)return;
+  event.preventDefault();
+  if(handoffOpening||handoffChecking||handoffFinishing)return;
+  handoffOpening=true;
+  try{
+    const result=await handoffPost('from-website');
+    if(result.status!=='confirm_in_telegram')throw Error('START_NOT_CONFIRMED');
+    state.accountHandoff=result;
+    rememberAccountHandoff(true);
+    renderAccountHandoff(result.status,result);
+  }catch{toast('Не удалось начать привязку Telegram. Повторите ещё раз.');}
+  finally{handoffOpening=false;}
+});
 byId('account-handoff-check').addEventListener('click',()=>void refreshAccountHandoff());
 byId('account-handoff-finish').addEventListener('click',()=>void finalizeAccountHandoff());
 byId('account-handoff-pay').addEventListener('click',()=>void purchase({handoff:true}));

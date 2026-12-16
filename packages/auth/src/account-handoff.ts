@@ -34,7 +34,7 @@ export async function confirmTelegramAccountLink(db:Db,options:{
 }
 
 type Row={id:string;purpose:Purpose;plan_id:string|null;email_account_id:string|null;
-  web_session_hash:string|null;telegram_confirmed_at:Date|null;canonical_id:string|null;telegram_id:string};
+  web_session_hash:string|null;telegram_confirmed_at:Date|null;canonical_id:string|null;telegram_id:string|null};
 function details(row:Pick<Row,'purpose'|'plan_id'>){
   return {purpose:row.purpose,...(row.plan_id?{planId:row.plan_id}:{})};
 }
@@ -55,6 +55,18 @@ export async function beginWebsiteTelegramEmailLink(db:Db,telegramUserId:string)
   await db.query('INSERT INTO public.mnebyvpn_account_handoffs '+
     "(token_hash,browser_hash,telegram_id,purpose) VALUES($1,$2,$3,'link')",
     [digest(fresh()),digest(browser),telegramUserId]);
+  return browser;
+}
+
+export async function beginWebsiteTelegramLink(db:Db,options:{
+  emailAccountId:string;sessionHash:string;secret:string;
+}):Promise<string>{
+  const browser=fresh();
+  await db.query('INSERT INTO public.mnebyvpn_account_handoffs '+
+    '(token_hash,browser_hash,confirm_hash,purpose,email_account_id,web_session_hash) '+
+    "VALUES($1,$2,$3,'link',$4,$5)",
+    [digest(fresh()),digest(browser),digest(telegramProof(browser,options.secret)),
+      options.emailAccountId,options.sessionHash]);
   return browser;
 }
 
@@ -121,7 +133,7 @@ export async function accountHandoffStatus(db:Db,browser:unknown,
       'WHERE e.account_id IN ($1::uuid,(SELECT id FROM public.accounts WHERE telegram_user_id=$2::bigint)) '+
       "AND e.state='ACTIVE' AND e.expires_at>clock_timestamp() ORDER BY e.product",
       [accountId,row.telegram_id]);
-    return {status:'ready_to_finish',...data,subscriptions:access.rows.map(x=>({product:String(x.product)}))};
+    return {status:'ready_to_finish',...data,telegramHint:row.telegram_id?.slice(-4),subscriptions:access.rows.map(x=>({product:String(x.product)}))};
   }
   return {status:'confirm_in_telegram',...data,
     telegramUrl:'https://t.me/MnebyVPN_bot?start=link_'+telegramProof(browser as string,secret)};

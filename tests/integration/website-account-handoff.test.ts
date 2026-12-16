@@ -131,3 +131,40 @@ test('real website session joins two paid accounts only after both proofs and ex
   assert.equal(ledger.rows.find(x=>x.id===legacy[0])?.account_id,websiteAccount);
   assert.equal(ledger.rows.find(x=>x.id===legacy[1])?.account_id,telegramAccount);
 });
+
+test('website initiates Telegram link even with Telegram OIDC disabled',async()=>{
+  const websiteAccount=randomUUID(),telegramAccount=randomUUID();
+  const telegramUserId='933650271667';
+  const secondEmail='site-handoff-'+randomUUID().slice(0,8)+'@example.org';
+  await pool.query('INSERT INTO accounts(id,email_address) VALUES($1,$2)',[websiteAccount,secondEmail]);
+  await pool.query('INSERT INTO accounts(id,telegram_user_id) VALUES($1,$2::bigint)',[telegramAccount,telegramUserId]);
+  await pool.query("INSERT INTO web_email_codes(email,code_hash,expires_at,sent_at,attempts) "+
+    "VALUES($1,$2,clock_timestamp()+interval '10 minutes',clock_timestamp(),0)",[secondEmail,otpHash(secondEmail,otp,secret)]);
+  const login=await fetch(base+'/api/auth/email/verify',{
+    method:'POST',headers:{Origin:base,'Content-Type':'application/json'},
+    body:JSON.stringify({email:secondEmail,code:otp}),
+  });
+  const session=cookieFrom(login,'mnebyvpn_session');
+  const me=await (await fetch(base+'/api/me',{headers:{cookie:session}})).json();
+  const post=async(path:string,cookie:string)=>fetch(base+'/api/account/handoff/'+path,{
+    method:'POST',headers:{Origin:base,'Content-Type':'application/json',cookie,'X-CSRF-Token':me.csrf},body:'{}',
+  });
+  const opened=await post('from-website',session);
+  assert.equal(opened.status,200);
+  const cookies=session+'; '+cookieFrom(opened,'mnebyvpn_handoff');
+  const opening=await opened.json();
+  assert.equal(opening.status,'confirm_in_telegram');
+  assert.equal((await post('finalize',cookies)).status,409);
+  const proof=new URL(opening.telegramUrl).searchParams.get('start')?.slice(5);
+  assert.ok(proof);
+  assert.equal(await confirmTelegramAccountLink(pool,{telegramUserId,code:proof}),true);
+  assert.equal(await confirmTelegramAccountLink(pool,{telegramUserId:'933650271666',code:proof}),false);
+  const preview=await (await post('status',cookies)).json();
+  assert.equal(preview.status,'ready_to_finish');
+  assert.equal(preview.telegramHint,telegramUserId.slice(-4));
+  const finished=await post('finalize',cookies);
+  assert.equal(finished.status,200);
+  assert.equal((await finished.json()).status,'linked');
+  const final=await (await fetch(base+'/api/me',{headers:{cookie:session}})).json();
+  assert.equal(final.identity.telegramLinked,true);
+});
