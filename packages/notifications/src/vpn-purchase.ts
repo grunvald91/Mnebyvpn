@@ -25,27 +25,52 @@ const readyFor = `EXISTS (
     AND p.applied_revision=e.revision AND p.last_observed_at IS NOT NULL
 )`;
 
+export function unifiedNoticeCutoff(env:NodeJS.ProcessEnv):Date|null{
+  const value=env.MNEBYVPN_ACCOUNT_NOTICE_SINCE;
+  if(env.MNEBYVPN_ACCOUNT_LINKING_ENABLED!=='yes'||!value)return null;
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value))
+    throw Error('Notice cutoff must use UTC seconds');
+  const date=new Date(value);
+  if(!Number.isFinite(date.getTime())||date.toISOString().replace('.000Z','Z')!==value)
+    throw Error('Invalid notice cutoff');
+  return date;
+}
 export class PgVpnPurchaseNoticeQueue {
   private readonly pool:Pick<Pool,'query'>;
-  constructor(pool:Pick<Pool,'query'>){this.pool=pool;}
+  private readonly cutoff:Date|null;
+  constructor(pool:Pick<Pool,'query'>, cutoff:Date|null=null){this.pool=pool;this.cutoff=cutoff;}
+  // Existing Prodamus notices continue for directly identified customers.
+  // Additional channels/recipients must be newer than rollout AND pairing.
+  private eligibility(bind:string):string{return this.cutoff
+    ?`((o.provider='prodamus' AND a.telegram_user_id IS NOT NULL) OR
+        (o.provider IN ('prodamus','yookassa') AND o.created_at>=${bind}::timestamptz
+          AND c.created_at>=${bind}::timestamptz
+          AND (a.telegram_user_id IS NOT NULL OR c.created_at>=paired.created_at)))`
+    :"o.provider='prodamus'";}
+  private get recipient():string{return this.cutoff?
+    'COALESCE(a.telegram_user_id,paired.telegram_user_id)::text':'a.telegram_user_id::text';}
+  private get pairJoin():string{return this.cutoff?
+    'LEFT JOIN LATERAL public.mnebyvpn_purchase_notice_pair(a.id) paired ON true':'';}
+
   /** Discovery is idempotent and observes only verified provider captures. */
   async discover():Promise<number>{
     const common=` FROM orders o
       JOIN accounts a ON a.id=o.account_id
-      JOIN provider_captures c ON c.order_id=o.id AND c.provider='prodamus'
-      WHERE o.provider='prodamus' AND o.product='vpn' AND o.state='PAID'
+      JOIN provider_captures c ON c.order_id=o.id AND c.provider=o.provider
+      ${this.pairJoin}
+      WHERE ${this.eligibility('$1')} AND o.product='vpn' AND o.state='PAID'
         AND c.created_at>clock_timestamp()-interval '14 days'
-        AND a.telegram_user_id IS NOT NULL
-        AND a.telegram_user_id::text ~ '^[1-9][0-9]{0,15}$'`;
+        AND ${this.recipient} ~ '^[1-9][0-9]{0,15}$'`;
+    const params=this.cutoff?[this.cutoff]:[];
     const payment=await this.pool.query(
       `INSERT INTO vpn_purchase_notifications(order_id,kind,telegram_user_id)
-       SELECT o.id,'PAYMENT',a.telegram_user_id::text ${common}
-       ON CONFLICT(order_id,kind) DO NOTHING`);
+       SELECT o.id,'PAYMENT',${this.recipient} ${common}
+       ON CONFLICT(order_id,kind) DO NOTHING`,params);
     const ready=await this.pool.query(
       `INSERT INTO vpn_purchase_notifications(order_id,kind,telegram_user_id)
-       SELECT o.id,'READY',a.telegram_user_id::text ${common}
+       SELECT o.id,'READY',${this.recipient} ${common}
          AND ${readyFor}
-       ON CONFLICT(order_id,kind) DO NOTHING`);
+       ON CONFLICT(order_id,kind) DO NOTHING`,params);
     return (payment.rowCount??0)+(ready.rowCount??0);
   }
   async reserve():Promise<PurchaseNotice|null>{
@@ -54,10 +79,12 @@ export class PgVpnPurchaseNoticeQueue {
          SELECT n.order_id,n.kind FROM vpn_purchase_notifications n
          JOIN orders o ON o.id=n.order_id
          JOIN accounts a ON a.id=o.account_id
+         ${this.cutoff?'JOIN provider_captures c ON c.order_id=o.id AND c.provider=o.provider':''}
+         ${this.pairJoin}
          WHERE ((n.status='PENDING' AND n.next_attempt_at<=clock_timestamp())
            OR (n.status='SENDING' AND n.locked_until<=clock_timestamp()))
-           AND a.telegram_user_id::text=n.telegram_user_id
-           AND o.provider='prodamus' AND o.state='PAID'
+           AND ${this.recipient}=n.telegram_user_id
+           AND ${this.eligibility('$1')} AND o.state='PAID'
            AND (n.kind='PAYMENT' OR EXISTS (
              SELECT 1 FROM vpn_purchase_notifications previous
              WHERE previous.order_id=n.order_id AND previous.kind='PAYMENT'
@@ -75,7 +102,7 @@ export class PgVpnPurchaseNoticeQueue {
        SELECT c.*,t.plan_title,t.duration_seconds,o.amount_minor
        FROM claimed c
        JOIN orders o ON o.id=c.order_id
-       JOIN order_terms t ON t.order_id=o.id`);
+       JOIN order_terms t ON t.order_id=o.id`,this.cutoff?[this.cutoff]:[]);
     if(result.rowCount!==1)return null;
     const r=result.rows[0];
     const amount=Number(r.amount_minor),days=Number(r.duration_seconds)/86400;
@@ -92,14 +119,15 @@ export class PgVpnPurchaseNoticeQueue {
     const result=await this.pool.query(
       `SELECT 1 FROM vpn_purchase_notifications n
         JOIN orders o ON o.id=n.order_id JOIN accounts a ON a.id=o.account_id
-        JOIN provider_captures c ON c.order_id=o.id AND c.provider='prodamus'
+        JOIN provider_captures c ON c.order_id=o.id AND c.provider=o.provider
+        ${this.pairJoin}
         WHERE n.order_id=$1 AND n.kind=$2 AND n.status='SENDING'
           AND n.attempts=$4 AND n.telegram_user_id=$3
-          AND a.telegram_user_id::text=$3
-          AND o.provider='prodamus' AND o.state='PAID'
+          AND ${this.recipient}=$3
+          AND ${this.eligibility('$5')} AND o.state='PAID'
           AND (n.kind='PAYMENT' OR ${readyFor})
         LIMIT 1`,
-      [job.orderId,job.kind,job.telegramUserId,job.attempt]);
+      [job.orderId,job.kind,job.telegramUserId,job.attempt,...(this.cutoff?[this.cutoff]:[])]);
     return result.rowCount===1;
   }
   async finalize(job:PurchaseNotice,status:'PENDING'|'SENT'|'FAILED'|'SKIPPED',
@@ -119,8 +147,9 @@ export class PgVpnPurchaseNoticeQueue {
     const result=await this.pool.query(
       `UPDATE vpn_purchase_notifications n SET status='SKIPPED',locked_until=NULL
        FROM orders o JOIN accounts a ON a.id=o.account_id
+       ${this.pairJoin}
        WHERE n.order_id=o.id AND n.status IN ('PENDING','SENDING')
-         AND (o.state<>'PAID' OR a.telegram_user_id::text IS DISTINCT FROM n.telegram_user_id)`);
+         AND (o.state<>'PAID' OR ${this.recipient} IS DISTINCT FROM n.telegram_user_id)`);
     return result.rowCount??0;
   }
 }

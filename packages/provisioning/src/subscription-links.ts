@@ -53,7 +53,7 @@ export async function issueSubscriptionLink(pool:Pool,userId:number):Promise<{
 /** Mint a link only for the caller's authenticated internal account.
  * Re-check node-observed ACTIVE entitlement inside the private subscription DB.
  */
-export async function issueSubscriptionLinkForAccount(pool:Pool,accountId:string,requestedId?:string):Promise<{
+export async function issueSubscriptionLinkForAccount(pool:Pool,accountId:string,requestedId?:string,unifiedAccess=false):Promise<{
   link:string;token:string;expiresAt:Date;entitlementId:string;
 }|null>{
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(accountId))
@@ -62,7 +62,9 @@ export async function issueSubscriptionLinkForAccount(pool:Pool,accountId:string
   const result=await pool.query(
     `SELECT e.id,e.expires_at FROM entitlements e
      JOIN provisioning_state p ON p.entitlement_id=e.id AND p.adapter='vpn'
-     WHERE e.account_id=$1 AND ($2::uuid IS NULL OR e.id=$2)
+     WHERE ${unifiedAccess
+       ? 'e.account_id IN (SELECT public.mnebyvpn_account_member_ids($1::uuid))'
+       : 'e.account_id=$1'} AND ($2::uuid IS NULL OR e.id=$2)
        AND e.product='vpn' AND e.state='ACTIVE'
        AND e.expires_at>clock_timestamp()
        AND p.applied_revision=e.revision AND p.last_observed_at IS NOT NULL
@@ -74,7 +76,9 @@ export async function issueSubscriptionLinkForAccount(pool:Pool,accountId:string
     `INSERT INTO vpn_subscription_links(token_sha256,entitlement_id)
        SELECT $1,e.id FROM entitlements e
        JOIN provisioning_state p ON p.entitlement_id=e.id AND p.adapter='vpn'
-       WHERE e.id=$2 AND e.account_id=$3 AND e.product='vpn'
+       WHERE e.id=$2 AND ${unifiedAccess
+         ? 'e.account_id IN (SELECT public.mnebyvpn_account_member_ids($3::uuid))'
+         : 'e.account_id=$3'} AND e.product='vpn'
          AND e.state='ACTIVE' AND e.expires_at>clock_timestamp()
          AND p.applied_revision=e.revision AND p.last_observed_at IS NOT NULL`,
     [digest(token),entitlementId,accountId]);

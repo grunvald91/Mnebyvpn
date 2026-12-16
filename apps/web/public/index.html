@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="same-origin">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#080c20">
   <meta name="yandex-verification" content="51c027d6f72362cf" />
@@ -398,6 +399,18 @@
       </div>
       <div class="account-panel">
         <div class="account-toolbar"><div class="account-heading"><span class="avatar">M</span><div><strong id="account-name">Личный кабинет</strong><p id="account-subtitle">Войдите, чтобы увидеть данные</p></div></div><div class="account-tools"><button id="link-email" type="button" class="text-button hidden">Привязать email</button><a id="link-telegram" href="/auth/login?link=1" class="text-button hidden">Привязать Telegram</a><button id="logout-button" type="button" class="text-button hidden">Выйти</button></div></div>
+        <section id="account-handoff" class="email-auth-panel hidden" aria-labelledby="account-handoff-title">
+          <h3 id="account-handoff-title">Сайт и Telegram</h3>
+          <p id="account-handoff-message" class="login-help" role="status" aria-live="polite"></p>
+          <div class="login-options">
+            <a id="account-handoff-telegram" class="button button-secondary hidden" target="_blank" rel="noopener noreferrer">Открыть Telegram</a>
+            <button type="button" class="button button-secondary hidden" id="account-handoff-check">Проверить подтверждение</button>
+            <button type="button" class="button button-primary hidden" id="account-handoff-finish">Объединить аккаунты</button>
+            <button type="button" class="button button-primary hidden" id="account-handoff-pay">Перейти к оплате</button>
+            <a id="account-handoff-payment-link" class="button button-primary hidden" target="_blank" rel="noopener noreferrer">Открыть защищённую оплату</a>
+            <button type="button" class="text-button hidden" id="account-handoff-cancel">Отменить действие</button>
+          </div>
+        </section>
         <div id="login-prompt" class="login-prompt">
           <div class="prompt-symbol" aria-hidden="true">◈</div><h3>Вход в MNEBYVPN</h3><p id="login-prompt-copy">Введите email, получите одноразовый код и войдите без пароля.</p><p class="login-help" id="login-help">Уже привязали Telegram? Тогда можно войти через него.</p>
           <div class="login-options"><a href="/auth/login" class="button button-secondary" id="cabinet-login-link">Войти через Telegram</a></div>

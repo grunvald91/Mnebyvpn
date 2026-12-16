@@ -11,6 +11,14 @@ import {proposeRegionalPersonalDnsIdentity} from './regional-personal-dot-identi
 
 const identity=makePersonalDoTIdentity;
 const MAX_RETRIES=3;
+// actor is the authenticated Telegram update's numeric id, not callback data.
+// Expand only a confirmed member group rooted in that exact verified account.
+function ownerScope():string{
+  return process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes'
+    ? 'a.telegram_user_id=$1 AND e.account_id IN (SELECT public.mnebyvpn_account_member_ids(a.id))'
+    : 'a.telegram_user_id=$1 AND e.account_id=a.id';
+}
+
 type Access={
   entitlement_id:string;
   account_id:string;
@@ -79,10 +87,10 @@ async function latest(db:Pool,telegramId:number):Promise<Access|null>{
   const {rows}=await db.query(
     `SELECT e.id::text entitlement_id,e.account_id::text account_id,
        e.state,e.expires_at,c.credential_revision,c.revoked_at
-       FROM entitlements e JOIN accounts a ON a.id=e.account_id
+       FROM accounts a CROSS JOIN entitlements e
        JOIN orders o ON o.id=e.source_order_id
        LEFT JOIN personal_dns_credentials c ON c.entitlement_id=e.id
-       WHERE a.telegram_user_id=$1 AND e.product='smart_dns'
+       WHERE ${ownerScope()} AND e.product='smart_dns'
        -- A fresh paid package is a new entitlement with its own 1M quota.
        -- Prefer the newest ACTIVE purchase; do not fall back to an older,
        -- longer package whose monthly quota may already be exhausted.
@@ -107,9 +115,9 @@ export async function telegramPersonalDnsSummary(
     // than trusting an entitlement UUID supplied by a Telegram callback.
     const {rows}=await db.query(
       `SELECT s.* FROM accounts a
-       JOIN entitlements e ON e.account_id=a.id
+       CROSS JOIN entitlements e
        CROSS JOIN LATERAL personal_dns_query_status(e.id) s
-       WHERE a.telegram_user_id=$1 AND e.id=$2 AND e.product='smart_dns'`,
+       WHERE ${ownerScope()} AND e.id=$2 AND e.product='smart_dns'`,
        [String(telegramId),access.entitlement_id]);
     if(rows.length){
       base.queryUsed=String(rows[0].used_queries);
@@ -136,8 +144,8 @@ export async function issueTelegramPersonalDns(
     const newIdentity=identity();
     const {rows}=await db.query(
       `SELECT issue_personal_dns_credential(e.id,$3,$4,$5) AS result
-         FROM entitlements e JOIN accounts a ON a.id=e.account_id
-        WHERE a.telegram_user_id=$1 AND e.id=$2 AND e.product='smart_dns'`,
+         FROM accounts a CROSS JOIN entitlements e
+        WHERE ${ownerScope()} AND e.id=$2 AND e.product='smart_dns'`,
       [String(telegramId),access.entitlement_id,newIdentity.label,
        newIdentity.tokenSha256,newIdentity.queryLimitPer30d]);
     const status=String(rows[0]?.result??'DENY_OWNER');
@@ -171,9 +179,9 @@ export async function rotateTelegramPersonalDns(
   for(let i=0;i<MAX_RETRIES;i++){
     const newIdentity=identity();
     const {rows}=await db.query(
-      `SELECT rotate_personal_dns_credential(a.id,e.id,$3,$4,$5) AS result
-         FROM entitlements e JOIN accounts a ON a.id=e.account_id
-        WHERE a.telegram_user_id=$1 AND e.id=$2 AND e.product='smart_dns'`,
+      `SELECT rotate_personal_dns_credential(e.account_id,e.id,$3,$4,$5) AS result
+         FROM accounts a CROSS JOIN entitlements e
+        WHERE ${ownerScope()} AND e.id=$2 AND e.product='smart_dns'`,
       [String(telegramId),access.entitlement_id,expectedRevision,
        newIdentity.label,newIdentity.tokenSha256]);
     const status=String(rows[0]?.result??'DENY_OWNER');
