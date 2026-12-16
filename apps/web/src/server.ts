@@ -43,6 +43,7 @@ import {
   consumeLoginChallenge, createLoginChallenge, csrfForSession, isValidCsrf,
   issueAccountSession, readAccountSession, verifyEnvelope, verifyTelegramIdToken, type Jwks,
 } from '../../../packages/web/src/security.ts';
+import { resolveUnifiedCheckout, unifiedAccountOwnsOrder, unifiedEntitlementOwner } from '../../../packages/web/src/unified-customer-access.ts';
 import { loadDashboard } from '../../../packages/web/src/dashboard.ts';
 import {
   bonusReleaseReady,loadCustomerProxyBonus,loadCustomerWsProxy,parseBonusRoutes,
@@ -1348,7 +1349,7 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
   const auth = await authorized(req);
   if (!auth) { json(res, 401, { code: 'LOGIN_REQUIRED' }); return; }
   if (req.method === 'GET' && url.pathname === '/api/me') {
-    const dashboard = await loadDashboard(authPool, auth.accountId, meteringVerified);
+    const dashboard = await loadDashboard(authPool, auth.accountId, meteringVerified, Date.now(), process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes');
     let trialRequestStatus:string='NONE';
     if(trialEnabled&&auth.email){
       try{trialRequestStatus=await websiteVpnTrialStatus(billingPool,auth.accountId);}
@@ -1459,9 +1460,12 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     if((proxyBonusEnabled&&!routes)||(wsProxyEnabled&&!wsRoutes)){
       json(res,503,{code:'PROXY_BONUS_NOT_READY'});return;
     }
+    const proxyOwner=process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes'
+      ? await unifiedEntitlementOwner(authPool,auth.accountId,entitlementId) : auth.accountId;
+    if(!proxyOwner){json(res,404,{code:'PROXY_BONUS_NOT_ASSIGNED'});return;}
     const [mtBonus,wsBonus]=await Promise.all([
-      routes?loadCustomerProxyBonus(authPool,auth.accountId,entitlementId,process.env.WEB_DNS_MT_PROXY_BONUS_KEY??'',routes):Promise.resolve(null),
-      wsRoutes?loadCustomerWsProxy(authPool,auth.accountId,entitlementId,wsRoutes):Promise.resolve(null),
+      routes?loadCustomerProxyBonus(authPool,proxyOwner,entitlementId,process.env.WEB_DNS_MT_PROXY_BONUS_KEY??'',routes):Promise.resolve(null),
+      wsRoutes?loadCustomerWsProxy(authPool,proxyOwner,entitlementId,wsRoutes):Promise.resolve(null),
     ]);
     if(!mtBonus&&!wsBonus){json(res,404,{code:'PROXY_BONUS_NOT_ASSIGNED'});return;}
     json(res,200,{
@@ -1588,7 +1592,8 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedId))){
       json(res,400,{code:'INVALID_ENTITLEMENT'});return;
     }
-    const link=await issueSubscriptionLinkForAccount(authPool,auth.accountId,requestedId as string|undefined);
+    const link=await issueSubscriptionLinkForAccount(authPool,auth.accountId,requestedId as string|undefined,
+      process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes');
     if(!link){json(res,409,{code:'VPN_NOT_ACTIVE'});return;}
     json(res,200,{subscriptionUrl:link.link,expiresAt:link.expiresAt.toISOString()});
     return;
@@ -1605,7 +1610,9 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
       json(res,400,{code:'INVALID_ORDER'});return;
     }
     const order = await store.order(orderId);
-    if (!order || order.accountId !== auth.accountId) {
+    if (!order || (order.accountId !== auth.accountId &&
+        (process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED!=='yes' ||
+         !await unifiedAccountOwnsOrder(authPool,auth.accountId,order.id)))) {
       json(res,404,{code:'ORDER_NOT_FOUND'});return;
     }
     if (order.state !== 'PENDING' || order.provider !== 'yookassa') {
@@ -1637,9 +1644,6 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     const body = await bodyJson(req);
     // Web payment forms must receive the verified email from the session.
     // Telegram-only users link an email once; never trust buyer-supplied body.email.
-    if(!auth.email){
-      json(res,409,{code:'VERIFIED_EMAIL_REQUIRED'});return;
-    }
     const isRenewal=url.pathname==='/api/renew';
     const validTarget=typeof body.renewalTargetId==='string' &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.renewalTargetId);
@@ -1654,8 +1658,14 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
       json(res,400,{code:'INVALID_CHECKOUT'});return;
     }
     try {
+      const payer=process.env.MNEBYVPN_ACCOUNT_LINKING_ENABLED==='yes'
+        ? await resolveUnifiedCheckout(authPool,auth.accountId,
+          isRenewal ? body.renewalTargetId as string : undefined)
+        : {accountId:auth.accountId,email:auth.email};
+      if(!payer){json(res,404,{code:'RENEWAL_NOT_FOUND'});return;}
+      if(!payer.email){json(res,409,{code:'VERIFIED_EMAIL_REQUIRED'});return;}
       const checkoutInput = {
-        accountId: auth.accountId, email:auth.email, planId: body.planId,
+        accountId: payer.accountId, email:payer.email, planId: body.planId,
         requestId: 'web:' + body.requestId,
         inviteToken: body.inviteToken as string|undefined,
         renewalTargetId: isRenewal ? body.renewalTargetId as string : undefined,
