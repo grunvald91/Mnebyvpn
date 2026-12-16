@@ -933,7 +933,7 @@ async function processUpdate(update:any){
       const confirm=/^account:confirm:([A-Za-z0-9_-]{22})$/.exec(action);
       if(confirm&&actor.callbackId){
         const ok=await confirmTelegramAccountLink(pool,{telegramUserId,code:confirm[1]});
-        return oneAction(actor,msg(ok?'Почта и Telegram привязаны.':
+        return oneAction(actor,msg(ok?'Telegram подтверждён. Вернитесь на сайт, чтобы завершить привязку.':
           'Запрос не найден, уже использован или истёк. Начните привязку заново на сайте.',
           [[{text:'🔐 Мои подписки',callback_data:'nav:status'}],...linkEmailButtons,[homeButton]]));
       }
@@ -959,7 +959,7 @@ async function processUpdate(update:any){
         if(card&&!(await store.plans('yookassa')).some(p=>p.planId===card[1]&&p.rubMinor!==null))
           return oneAction(actor,msg('Этот тариф недоступен. Выберите другой тариф.',[[homeButton]]));
         const token=await beginTelegramHandoff(pool,{telegramUserId,purpose,planId:card?.[1]});
-        const url='https://mnebyvpn.site/?handoff='+encodeURIComponent(token)+'#account';
+        const url='https://mnebyvpn.site/#handoff='+encodeURIComponent(token);
         return oneAction(actor,msg(card?'Проверьте тариф перед оплатой на сайте.':
           'На сайте подтвердите почту кодом из письма, затем вернитесь в этот чат.',
           [[{text:card?'Перейти к оформлению':'Подтвердить почту',url}],[homeButton]]));
