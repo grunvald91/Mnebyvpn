@@ -34,51 +34,12 @@ jobs:
            };
            const property='sc-domain:servgo.ru';
            const base='https://www.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property);
-           const snapshot=await fetch('https://servgo.ru/blog/sitemap.xml',{redirect:'error',signal:AbortSignal.timeout(20000)});
-           if(!snapshot.ok) throw Error();
-           const xml=await snapshot.text();
-           if(xml.length>100000) throw Error();
-           const pages=[...new Set([...xml.matchAll(/<loc>\s*(https:\/\/servgo\.ru\/blog\/[a-z0-9-]+)\s*<\/loc>/g)].map(m=>m[1]))];
-           if(!pages.length || pages.length>60) throw Error();
-           const days=d=>new Date(Date.now()-d*86400000).toISOString().slice(0,10);
-           const startDate=days(31),endDate=days(3);
-           const url=base+'/searchAnalytics/query';
-           const common={startDate,endDate,type:'web',dataState:'final',
-             dimensionFilterGroups:[{filters:[{dimension:'page',operator:'includingRegex',expression:'^https://servgo[.]ru/blog/[a-z0-9-]+$'}]}]};
-           const picked=(r)=>({keys:r.keys,clicks:r.clicks,impressions:r.impressions,ctr:r.ctr,position:r.position});
-           async function metrics(body) {
-             try {return {http:200,rows:((await call(url,body)).rows??[]).map(picked)};}
-             catch {return {http:'error',rows:[]};}
-           }
-           const metricsP=Promise.all([
-             metrics({...common,aggregationType:'byPage',rowLimit:1}),
-             metrics({...common,dimensions:['page'],rowLimit:150}),
-             metrics({...common,dimensions:['query'],rowLimit:50}),
-             metrics({...common,dimensions:['date'],rowLimit:50}),
-           ]);
-           const sitemapP=(async()=>{
-             const r=await fetch(base+'/sitemaps',{headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
-             const s=r.ok?(await r.json()).sitemap??[]:[];
-             return {http:r.status,maps:s.filter(i=>['https://servgo.ru/blog/sitemap.xml','https://servgo.ru/sitemap.xml'].includes(i.path)).map(({path,lastSubmitted,lastDownloaded,isPending,errors,warnings,contents})=>({path,lastSubmitted,lastDownloaded,isPending,errors,warnings,contents}))};
-           })().catch(()=>({http:'error'}));
-           const targets=[...pages,'https://servgo.ru/blog','https://servgo.ru/'];
-           const inspections=[];
-           for(let i=0;i<targets.length;i+=4) await Promise.all(targets.slice(i,i+4).map(async inspectionUrl=>{
-             try {
-              const r=await fetch('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({inspectionUrl,siteUrl:property,languageCode:'ru-RU'})});
-              const v=r.ok?(await r.json()).inspectionResult?.indexStatusResult??{}:{};
-              const {verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime,sitemap}=v;
-              inspections.push({url:inspectionUrl,http:r.status,verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime,sitemap});
-             } catch {inspections.push({url:inspectionUrl,http:'error'});}
-           }));
-           const [aggregate,byPage,byQuery,byDate]=await metricsP;
-           const doc={property,measured:new Date().toISOString(),sitemap:await sitemapP,startDate,endDate,aggregate,byPage,byQuery,byDate,inspections};
-           const key=randomBytes(32),nonce=randomBytes(12);
-           const cipher=createCipheriv('aes-256-gcm',key,nonce);
-           const data=Buffer.concat([cipher.update(JSON.stringify(doc),'utf8'),cipher.final()]);
-           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAsiJX3953R0NqFn9c+vTbYcg/ez9lSmxhM6rcKyl+BLhs/SD2Nsbgcu4+thlvsmRYmVn/fVht4UHV5vgIEDhxuvwkuDJjtSwimwdnH5wAzSExuyE0K+zrXxblnsGNoHxCud1eLBsYc2K0Q+GnVcoW10UmWTtBLJXYr8JqeyCIAyfx4jeyqc2QpXp1wO8qwvpALHjJsYQ1rMuUXYqirPDSJB4fkjXKELDS+v+b3TDQwHmSCp75vLjS/D4nVJ5YE7u6kCuv/0w5FbsVGc2P0DEEPdxt7YuzVjhnxyaka/NhUxA5Q6TWwt033Rd7V+K5kG6/E8RpcblezRhf7OZjl+LvxM0zNvjFvvEvNY7oH4FZ0ekqPb27yqUwv0YfDQCm+JkbTev7byCU+mRyxeO73MhmJztODq9oN2sGs7ItEoPLDQIunDcpsI7ax3oy9waZoCuG8Pe5Yi2MO7xVzih0dx2MysFhT2Ernq88Ru1yTmPrqhTxQIU8VTMdH+ZTBCCCK317AgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
-           const envelope=JSON.stringify({key:wrapped.toString('base64'),nonce:nonce.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')});
-           console.log('SERVGO_GSC_ENCRYPTED='+Buffer.from(envelope).toString('base64'));
+           const res=await fetch(base,{headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
+           if(!res.ok){console.log('GSC_ROLE_HTTP='+res.status);throw Error();}
+           const data=await res.json();
+           const allowed=['siteOwner','siteFullUser','siteRestrictedUser','siteUnverifiedUser'];
+           if(data.siteUrl!==property||!allowed.includes(data.permissionLevel))throw Error();
+           console.log('SERVGO_GSC_ROLE='+data.permissionLevel);
           }
-          run().catch(()=>{console.log('servgo_baseline_not_available'); process.exitCode=1;});
+          run().catch(()=>{console.log('gsc_role_not_available'); process.exitCode=1;});
           NODE
