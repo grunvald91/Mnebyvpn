@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: grunvald91/Ai_growth_os
-          ref: '2317048c28b61e34fd4595825fab8fa5a11d5cc2'
+          ref: '385ade689f89f0a0c9a00b2c20c7b80b3b17e203'
           persist-credentials: false
       - name: Validate pinned monitor implementation offline
         run: python3 -m unittest discover -s tests -p test_seo_index_audit.py -v
@@ -36,7 +36,7 @@ jobs:
         with:
           repository: grunvald91/Ai_growth_os
           # Pin to the reviewed ServGo implementation; update with a reviewed PR.
-          ref: '2317048c28b61e34fd4595825fab8fa5a11d5cc2'
+          ref: '385ade689f89f0a0c9a00b2c20c7b80b3b17e203'
           persist-credentials: false
       - name: Install official Google auth client
         run: python -m pip install --disable-pip-version-check 'google-auth[requests]>=2.35,<3'
