@@ -1,0 +1,58 @@
+name: ServGo read-only index and search report (existing Google account)
+on:
+  push:
+    branches: [ops/check-servgo-gsc-property-20261223]
+    paths: [.github/workflows/check-servgo-gsc-property-20261223.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install official Google auth client
+        run: python -m pip install --disable-pip-version-check 'google-auth[requests]>=2.35,<3'
+      - name: Read ServGo Google and Yandex evidence
+        env:
+          SERVGO_GSC_SERVICE_ACCOUNT_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+          SERVGO_GSC_SITE_URL: sc-domain:servgo.ru
+          SERVGO_YANDEX_WEBMASTER_TOKEN: ${{ secrets.SERVGO_YANDEX_WEBMASTER_TOKEN || secrets.YANDEX_WEBMASTER_TOKEN }}
+          SERVGO_YANDEX_WEBMASTER_USER_ID: ${{ vars.SERVGO_YANDEX_WEBMASTER_USER_ID || secrets.SERVGO_YANDEX_WEBMASTER_USER_ID }}
+          SERVGO_YANDEX_WEBMASTER_HOST_ID: 'https:servgo.ru:443'
+        run: |
+          cp scripts/servgo-index-audit-once-20261223.py "$RUNNER_TEMP/servgo_index_audit_once.py"
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import json, os
+          from datetime import date, timedelta
+          from urllib.parse import quote
+          from servgo_index_audit_once import audit, google_token, api_json, page_id, ARTICLE, local_path, ORIGIN
+          report = audit()
+          print("INDEX_SUMMARY", json.dumps(report["summary"], sort_keys=True))
+          print("MAPS", json.dumps(report["google_maps"], sort_keys=True))
+          for entry in report["public"]["articles"]:
+              print("INDEX_PAGE",entry["id"],entry["google"],entry["yandex"])
+          try:
+              token = google_token(os.environ)
+              endpoint = "https://www.googleapis.com/webmasters/v3/sites/"+quote("sc-domain:servgo.ru",safe="")+"/searchAnalytics/query"
+              end = date.today() - timedelta(days=3)
+              for lag, duration in [(0,28),(28,28),(0,90)]:
+                  last=end-timedelta(days=lag)
+                  first=last-timedelta(days=duration-1)
+                  payload=dict(startDate=first.isoformat(),endDate=last.isoformat(),dimensions=["page"],dataState="final",type="web",rowLimit=25000,dimensionFilterGroups=[dict(filters=[dict(dimension="page",operator="contains",expression=ORIGIN+"/blog/")])])
+                  data=api_json(endpoint,token=token,payload=payload)
+                  rows=[r for r in data.get("rows",[]) if isinstance(r,dict) and isinstance(r.get("keys"),list) and len(r["keys"])==1 and (p:=local_path(r["keys"][0])) and ARTICLE.fullmatch(p)]
+                  clicks=sum(int(r["clicks"]) for r in rows)
+                  impressions=sum(int(r["impressions"]) for r in rows)
+                  position=sum(float(r["position"])*int(r["impressions"]) for r in rows)/impressions if impressions else None
+                  print("TRAFFIC",first,last,len(rows),clicks,impressions,round(position,2) if position is not None else "unknown")
+                  if lag==0 and duration==28:
+                      for r in rows:
+                          print("TRAFFIC_PAGE",page_id(r["keys"][0]),int(r["clicks"]),int(r["impressions"]),round(float(r["position"]),2))
+          except Exception as exc:
+              print("TRAFFIC_ERROR",type(exc).__name__)
+          PY
