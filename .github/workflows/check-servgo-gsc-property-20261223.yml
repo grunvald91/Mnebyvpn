@@ -1,0 +1,39 @@
+name: ServGo root sitemap diagnosis (read-only)
+on:
+  push:
+    branches: [ops/check-servgo-gsc-property-20261223]
+    paths: [.github/workflows/check-servgo-gsc-property-20261223.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grunvald91/Ai_growth_os
+          ref: '2317048c28b61e34fd4595825fab8fa5a11d5cc2'
+          persist-credentials: false
+      - run: python -m pip install --disable-pip-version-check 'google-auth[requests]>=2.35,<3'
+      - name: Confirm last sitemap processing and check public entries
+        env:
+          SERVGO_GSC_SERVICE_ACCOUNT_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import os, json
+          from urllib.parse import quote
+          from seo_index_audit import ORIGIN, google_token, api_json, google_audit, request, parse_map, ROOT_PAGE
+          try:
+              token = google_token(os.environ)
+              target = "https://www.googleapis.com/webmasters/v3/sites/"+quote("sc-domain:servgo.ru",safe="")+"/sitemaps/"+quote(ORIGIN+"/sitemap.xml",safe="")
+              m = api_json(target, token=token)
+              print("ROOT_MAP", m.get("lastSubmitted"), m.get("lastDownloaded"), int(m.get("errors",0)), int(m.get("warnings",0)), m.get("isPending") is True)
+              _, body = request(ORIGIN+"/sitemap.xml")
+              urls = parse_map(body, "urlset", lambda p: bool(ROOT_PAGE.fullmatch(p)) or p=="/blog")
+              r = google_audit(urls, os.environ)
+              print("ROOT_SUMMARY",r["status"],json.dumps(r["pages"],sort_keys=True))
+          except Exception as exc:
+              print("ROOT_DIAGNOSIS_ERROR",type(exc).__name__)
+          PY
