@@ -66,9 +66,17 @@ export function describeIndex(path:string,status:IndexStatus|null,apiError=false
   return {...result,issue:'Статус не позволяет подтвердить индексацию'};
 }
 
+export function indexCoverage(rows:readonly PublicIndexRow[]) {
+  const indexed=rows.filter(row=>row.verdict==='PASS').length;
+  return {indexed,total:rows.length,unconfirmed:rows.length-indexed,
+    geminiIndexed:rows.some(row=>row.path==='/gemini'&&row.verdict==='PASS')};
+}
 export function formatIndexAudit(rows:PublicIndexRow[]):string{
+  const coverage=indexCoverage(rows);
   const lines=[
     '# Google URL Inspection — '+PUBLIC_SEO_PATHS.length+' публичных страниц MNEBYVPN',
+    '',
+    '**Индекс подтверждён: '+coverage.indexed+'/'+coverage.total+'; не подтверждён: '+coverage.unconfirmed+'. Gemini: '+(coverage.geminiIndexed?'в индексе':'не подтверждён')+'.**',
     '',
     'Только данные индекса Google. Отсутствие поисковых показов не равно отсутствию индексации.',
     'Не включены: поисковые запросы, клики, показы, ключи и персональные страницы.',
@@ -155,6 +163,11 @@ export async function main():Promise<void>{
     '; unknown='+rows.filter(r=>r.verdict==='UNKNOWN'||r.verdict==='NEUTRAL').length+
     '; api_errors='+apiErrors);
   assertIndexAuditComplete(rows);
+  const coverage=indexCoverage(rows);
+  // A successful API request is not successful indexing. Keep the distinction
+  // explicit instead of falsely failing the data-collection workflow.
+  if(coverage.unconfirmed>0)console.log('::warning::Index coverage '+coverage.indexed+'/'+coverage.total+
+    '; unconfirmed='+coverage.unconfirmed+'; Gemini='+(coverage.geminiIndexed?'indexed':'not confirmed'));
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   main().catch(error=>{

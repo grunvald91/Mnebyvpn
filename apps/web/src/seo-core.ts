@@ -45,13 +45,21 @@ export function renderRobots(origin: string): string {
   ].join('\n');
 }
 
+// Update a path only when its indexable content or important internal links
+// actually change. Unknown historic modification dates are intentionally omitted.
+export const PUBLIC_SEO_LASTMOD:Readonly<Partial<Record<string,string>>>=Object.freeze({
+  '/':'2026-12-27', // Added descriptive Gemini link to the public navigation.
+  '/gemini':'2026-12-27', // Rewritten guide and product selection instructions.
+});
+
 export function renderSitemap(origin: string): string {
   const site = new URL(origin);
   if(site.origin !== origin || (site.protocol !== 'https:' &&
     !(site.protocol === 'http:' && ['localhost','127.0.0.1'].includes(site.hostname))))
     throw new Error('SEO requires HTTPS except for local offline tests');
   const urls = PUBLIC_SEO_PATHS.map(path=>
-    '  <url><loc>' + origin + path + '</loc></url>'
+    '  <url><loc>' + origin + path + '</loc>' +
+    (PUBLIC_SEO_LASTMOD[path]?'<lastmod>'+PUBLIC_SEO_LASTMOD[path]+'</lastmod>':'')+'</url>'
   ).join('\n');
   return '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +

@@ -102,3 +102,13 @@ test('Yandex ownership verification remains visible on the anonymous homepage',(
   const html=readFileSync(new URL('../apps/web/public/index.html',import.meta.url),'utf8');
   assert.match(html,/<meta name="yandex-verification" content="51c027d6f72362cf"\s*\/>/);
 });
+
+test('sitemap lastmod reflects only explicitly recorded meaningful public updates',()=>{
+  const xml=renderSitemap(origin);
+  const updated=[...xml.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>([^<]+)<\/lastmod><\/url>/g)];
+  assert.deepEqual(updated.map(x=>[x[1],x[2]]),[
+    [origin+'/','2026-12-27'],[origin+'/gemini','2026-12-27'],
+  ]);
+  assert.equal(renderSitemap(origin),xml,'dates must not change on request or rebuild');
+  assert.equal((xml.match(/<lastmod>/g)??[]).length,2);
+});

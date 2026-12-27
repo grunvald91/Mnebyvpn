@@ -106,3 +106,11 @@ test('Google public index audit has daily read-only checks for 11 sitemap URLs',
   assert.match(workflow,/node --experimental-strip-types scripts\/gsc-index-audit\.ts/);
   assert.ok(!workflow.includes('TELEGRAM_BOT_TOKEN'));
 });
+
+test('public index audit prominently distinguishes API success from indexed coverage',()=>{
+  const rows=PUBLIC_SEO_PATHS.map(path=>describeIndex(path,path==='/'?{verdict:'PASS'}:null));
+  assert.doesNotThrow(()=>assertIndexAuditComplete(rows));
+  assert.match(formatIndexAudit(rows),/Индекс подтверждён: 1\/11; не подтверждён: 10\. Gemini: не подтверждён/);
+  rows[PUBLIC_SEO_PATHS.indexOf('/gemini')]=describeIndex('/gemini',{verdict:'PASS'});
+  assert.match(formatIndexAudit(rows),/Индекс подтверждён: 2\/11; не подтверждён: 9\. Gemini: в индексе/);
+});
