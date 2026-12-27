@@ -5,7 +5,8 @@
  * DNS query, public API request, or Telemt client connection.
  *
  * A signed local grant lives for min(paid_until, 7 days) and is proactively
- * renewed up to two days before local expiry. Billing cancellations are
+ * renewed up to two days before local expiry or immediately when billing
+ * revision changes, even if the existing lease still has days left. Billing cancellations are
  * asynchronously staged as signed revocations. A RU188 outage never stalls
  * a previously authorized session; the offline window is bounded.
  */
@@ -80,7 +81,13 @@ export async function stageDueOfflineAwgMaintenance(
       'FROM vpn_awg_peer_allocations p JOIN entitlements e ON e.id=p.entitlement_id '+
       "WHERE p.node_id='fi-test-01' AND "+
       "e.product='vpn' AND e.state='ACTIVE' AND e.expires_at>$1 AND ("+
-      "(p.state='applied' AND p.expires_at<=$2) OR "+
+      "(p.state='applied' AND (p.expires_at<=$2 OR NOT EXISTS ("+
+      'SELECT 1 FROM vpn_awg_command_outbox o WHERE o.node_id=p.node_id '+
+      'AND o.entitlement_id=p.entitlement_id AND o.revision=p.revision '+
+      "AND o.op='grant' AND o.state='applied' AND o.billing_revision=e.revision "+
+      'AND o.command_sha256=p.last_command_sha256'+
+      " AND o.node_receipt_sha256 ~ '^[a-f0-9]{64}$'"+
+      '))) OR '+
       "(p.state='staged' AND p.applied_at IS NULL AND p.last_signed_at<=$3)) "+
       'ORDER BY p.expires_at ASC LIMIT $4',
       [now,new Date(now.getTime()+REFRESH_BEFORE_MS),

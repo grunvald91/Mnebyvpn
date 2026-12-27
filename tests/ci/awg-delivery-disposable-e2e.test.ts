@@ -25,6 +25,7 @@ import {awgControllerPayload,stageAwgGrant,stageAwgRevoke,
 import {acknowledgeAwgCommand,nodeAwgReceiptPayload,
   type NodeAwgReceipt} from '../../packages/provisioning/src/awg-controller-outbox.ts';
 import {deliverNextAwgCommand} from '../../packages/provisioning/src/awg-trusted-ssh-delivery.ts';
+import {stageDueOfflineAwgMaintenance} from '../../packages/provisioning/src/awg-offline-maintenance.ts';
 
 const FI='fi-test-01';
 const HOST='fi.mnebyvpn.site';
@@ -101,7 +102,7 @@ test('disposable FI217 controller outbox -> verified node receipt -> CAS revoke'
       "revision,starts_at,expires_at) "+
       "VALUES($1,$2,$3,'vpn','ACTIVE',11,$4,$5)",
       [entitlement,account,order,new Date(Date.now()-3600_000),
-       new Date(Date.now()+48*3600_000)],
+       new Date(Date.now()+30*24*3600_000)],
     );
 
     await db.query(
@@ -168,20 +169,40 @@ test('disposable FI217 controller outbox -> verified node receipt -> CAS revoke'
     assert(grantDb.rows[0].applied_at instanceof Date);
     assert.match(grantDb.rows[0].node_receipt_sha256,/^[a-f0-9]{64}$/);
 
+    // Renewal weeks before expiry must refresh the current signed billing
+    // revision now, not only when the old 7-day node lease nears expiry.
+    assert.equal((await stageDueOfflineAwgMaintenance(db,controller.privateKey,now())).stagedRenewals,0);
+    await db.query(
+      "UPDATE entitlements SET revision=12,expires_at=expires_at+interval '10 days' WHERE id=$1",
+      [entitlement]);
+    const renew=await stageDueOfflineAwgMaintenance(db,controller.privateKey,now());
+    assert.deepEqual(renew,{stagedRenewals:1,stagedRevocations:0,failed:0});
+    const renewed=await deliverNextAwgCommand(
+      db,controller.privateKey,{sshIdentityFile:sshKey,pinnedKnownHostsFile:hostPin},now(),runner);
+    assert.equal(renewed.status,'acknowledged');
+    assert.equal(seen[1].revision,2);
+    assert.equal(seen[1].peerPublicKey,seen[0].peerPublicKey);
+    assert.equal(seen[1].clientIpv4,seen[0].clientIpv4);
+    const renewedDb=await db.query(
+      'SELECT billing_revision::int AS revision,state FROM vpn_awg_command_outbox '+
+      'WHERE node_id=$1 AND entitlement_id=$2 AND revision=2',[FI,entitlement]);
+    assert.deepEqual(renewedDb.rows,[{revision:12,state:'applied'}]);
+    assert.equal((await stageDueOfflineAwgMaintenance(db,controller.privateKey,now())).stagedRenewals,0);
+
     // Revoke must still be deliverable when release gate was switched off.
     await db.query('UPDATE vpn_release_flags SET enabled=false WHERE feature=$1',[GATE]);
     await assert.rejects(stageAwgRevoke(db,{
-      nodeId:FI,entitlementId:entitlement,expectedAllocationRevision:1,
+      nodeId:FI,entitlementId:entitlement,expectedAllocationRevision:2,
       expectedAllocationState:'staged',
     },controller.privateKey,now()),/Stale offline revocation candidate/);
     const revoked=await stageAwgRevoke(db,{
-      nodeId:FI,entitlementId:entitlement,expectedAllocationRevision:1,
+      nodeId:FI,entitlementId:entitlement,expectedAllocationRevision:2,
       expectedAllocationState:'applied',
     },controller.privateKey,now());
     assert.equal(revoked.staged,true);
     assert.equal(revoked.published,false);
     assert.equal(revoked.command.op,'revoke');
-    assert.equal(revoked.command.revision,2);
+    assert.equal(revoked.command.revision,3);
 
     const revoke=await deliverNextAwgCommand(
       db,controller.privateKey,
@@ -189,7 +210,7 @@ test('disposable FI217 controller outbox -> verified node receipt -> CAS revoke'
       now(),runner,
     );
     assert.equal(revoke.status,'acknowledged');
-    assert.deepEqual(seen.map(x=>x.op),['grant','revoke']);
+    assert.deepEqual(seen.map(x=>x.op),['grant','grant','revoke']);
     const after=await db.query(
       'SELECT p.revision,p.state,p.expires_at,p.applied_at,'+
       '(SELECT count(*)::int FROM vpn_awg_command_outbox o '+
@@ -197,11 +218,11 @@ test('disposable FI217 controller outbox -> verified node receipt -> CAS revoke'
       " AND o.state='applied') AS applied_commands "+
       'FROM vpn_awg_peer_allocations p '+
       'WHERE p.node_id=$1 AND p.entitlement_id=$2',[FI,entitlement]);
-    assert.equal(after.rows[0].revision,2);
+    assert.equal(after.rows[0].revision,3);
     assert.equal(after.rows[0].state,'revoked');
     assert.equal(after.rows[0].expires_at,null);
     assert(after.rows[0].applied_at instanceof Date);
-    assert.equal(after.rows[0].applied_commands,2);
+    assert.equal(after.rows[0].applied_commands,3);
 
     await assert.rejects(acknowledgeAwgCommand(db,{
       outboxId:(grant as {outboxId:string}).outboxId,receipt:receipts[0],
