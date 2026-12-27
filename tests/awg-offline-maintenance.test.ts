@@ -8,7 +8,7 @@ const ENTITLEMENT='11111111-2222-4333-8444-555555555555';
 const KEY=Buffer.from(Array.from({length:32},(_,i)=>i)).toString('base64');
 const {privateKey}=generateKeyPairSync('ed25519');
 
-function pretendController(mode:'empty'|'renew'|'revoke'|'denied'|'retryRenew'|'retryRevoke'){
+function pretendController(mode:'empty'|'renew'|'revoke'|'denied'|'retryRenew'|'retryRevoke'|'billingRevisionChanged'){
   const queries:string[]=[];
   let staged=0;
   const row={node_id:'fi-test-01',entitlement_id:ENTITLEMENT,
@@ -44,7 +44,7 @@ function pretendController(mode:'empty'|'renew'|'revoke'|'denied'|'retryRenew'|'
       if(sql.includes("e.state<>'ACTIVE'"))
         return {rows:mode==='revoke'||mode==='retryRevoke'?[row]:[]};
       if(sql.includes("e.state='ACTIVE'"))
-        return {rows:mode==='renew'||mode==='denied'||mode==='retryRenew'?[row]:[]};
+        return {rows:mode==='renew'||mode==='denied'||mode==='retryRenew'||mode==='billingRevisionChanged'?[row]:[]};
       throw Error('Unexpected background selection');
     },
     async connect(){return client;},
@@ -102,4 +102,19 @@ test('a missed 40-second ACK is retried asynchronously with a higher revision',a
     assert.equal(controller.staged,1);
     assert.equal(result.failed,0);
   }
+});
+
+test('paid expiry extension reissues the existing signed peer without waiting for local lease expiry',async()=>{
+  const controller=pretendController('billingRevisionChanged');
+  const result=await stageDueOfflineAwgMaintenance(controller.db as never,privateKey,NOW);
+  assert.deepEqual(result,{stagedRenewals:1,stagedRevocations:0,failed:0});
+  const candidate=controller.queries.find(q=>q.includes("e.state='ACTIVE'"))!;
+  // The missing current signed ACK is an independent renewal condition,
+  // not a condition nested inside the two-day expiry threshold.
+  assert.match(candidate,/p\.expires_at<=\$2 OR NOT EXISTS/);
+  assert.match(candidate,/o\.revision=p\.revision/);
+  assert.match(candidate,/o\.billing_revision=e\.revision/);
+  assert.match(candidate,/o\.command_sha256=p\.last_command_sha256/);
+  assert.match(candidate,/o\.op='grant' AND o\.state='applied'/);
+  assert.equal(controller.staged,1);
 });
