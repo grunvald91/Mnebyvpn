@@ -62,3 +62,16 @@
 .seo-diagnostic-card strong{color:#eafafa;font-weight:740}
 @media(max-width:860px){.seo-diagnostic-grid{grid-template-columns:1fr}.seo-diagnostic-card{padding:18px}}
 @media(max-width:620px){.seo-diagnostics{margin-top:25px}.seo-diagnostic-intro{font-size:14px}.seo-diagnostic-card h3{font-size:16px}}
+
+/* Gemini: scannable public setup and dated catalog snapshot. */
+.seo-gemini-start{max-width:1040px;margin:28px auto;padding:24px;border:1px solid rgba(131,214,217,.18);background:#102037;border-radius:20px}
+.seo-gemini-start h2{margin:0 0 16px;font-size:clamp(22px,2.7vw,28px)}
+.seo-gemini-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:0;list-style-position:inside;margin:0 0 20px}
+.seo-gemini-steps li{padding:14px;background:#0d192b;border-radius:12px;color:#c6f4ef;min-width:0}
+.seo-gemini-steps li span{display:block;color:#cedbea;font-size:14px;line-height:1.55;margin-top:8px;overflow-wrap:anywhere}
+.seo-gemini-prices h3{margin:0 0 8px;font-size:18px}
+.seo-gemini-prices ul{display:flex;flex-wrap:wrap;gap:12px 24px;list-style:none;padding:0;color:#cedbea}
+.seo-gemini-prices strong{color:#c6f4ef}
+.seo-gemini-prices p{color:#bacde0;font-size:13px;line-height:1.6}
+.seo-gemini-start>a{margin-top:12px;margin-right:12px;max-width:100%;white-space:normal}
+@media(max-width:620px){.seo-gemini-start{padding:18px}.seo-gemini-steps{grid-template-columns:1fr;gap:8px}.seo-gemini-prices ul{display:grid;gap:8px}}

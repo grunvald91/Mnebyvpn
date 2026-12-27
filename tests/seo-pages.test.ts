@@ -142,3 +142,14 @@ test('rendered JS storefront keeps seven semantic guide links visible without mo
   assert.match(css,/\.journey-front-stage iframe\{display:block;width:100%;height:100vh;height:100dvh/);
   assert.match(css,/body\.journey-active \.(?:hero|features)/);
 });
+
+test('Gemini guide directly answers VPN and DNS intent, links to catalog, and distinguishes setup from verified availability',()=>{
+  const html=renderSeoPage('/gemini')!;
+  assert.match(html,/<h1>VPN и Smart DNS для Google Gemini<\/h1>/);
+  for(const copy of ['Подключение в трёх шагах','Как подключить Gemini на Android','Как подключить Gemini на iPhone и iPad','Какой VPN выбрать для Google Gemini?','Стоимость доступа на 15 дней','89 ₽','149 ₽','249 ₽','27 декабря 2026 г.','Актуальные условия','Не обещаем'])assert.ok(html.includes(copy),copy);
+  assert.match(html,/href="\/#plans">Выбрать VPN или Smart DNS/);
+  assert.ok(html.includes('href="/#contact-support"'));
+  for(const other of SEO_PAGES.filter(p=>p.path!=='/gemini'))assert.ok(!renderSeoPage(other.path)!.includes('class="seo-gemini-start"'));
+  assert.ok(!html.includes('/auth/')&&!html.includes('/sub/'));
+  assert.match(readFileSync(new URL('../apps/web/public/index.html',import.meta.url),'utf8'),/href="\/gemini">VPN и Smart DNS для Gemini/);
+});
