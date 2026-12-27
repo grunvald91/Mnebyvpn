@@ -48,7 +48,9 @@ export function renderRobots(origin: string): string {
 // Update a path only when its indexable content or important internal links
 // actually change. Unknown historic modification dates are intentionally omitted.
 export const PUBLIC_SEO_LASTMOD:Readonly<Partial<Record<string,string>>>=Object.freeze({
-  '/':'2026-12-27', // Added descriptive Gemini link to the public navigation.
+  '/':'2026-12-27', // Descriptive Gemini, Smart DNS and ChatGPT navigation links.
+  '/smart-dns':'2026-12-27', // Rewritten device setup and plan comparison.
+  '/chatgpt':'2026-12-27', // Rewritten network diagnosis and product selection.
   '/gemini':'2026-12-27', // Rewritten guide and product selection instructions.
 });
 

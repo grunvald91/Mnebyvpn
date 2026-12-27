@@ -153,3 +153,24 @@ test('Gemini guide directly answers VPN and DNS intent, links to catalog, and di
   assert.ok(!html.includes('/auth/')&&!html.includes('/sub/'));
   assert.match(readFileSync(new URL('../apps/web/public/index.html',import.meta.url),'utf8'),/href="\/gemini">VPN и Smart DNS для Gemini/);
 });
+
+test('Smart DNS explains actual personal settings, restore path and subscription options',()=>{
+  const html=renderSeoPage('/smart-dns')!;
+  for(const copy of ['Что вы получите в личном кабинете','Android · Private DNS','Копировать DoT','Скачать профиль Apple (.mobileconfig)','Android 9','Samsung Galaxy','Управление устройством','DNS1/DNS2','прежний адрес отключится','149 / 249 ₽','249 / 399 ₽','1 000 000 запросов','верните исходный режим частного DNS','не является средством полной анонимности'])assert.ok(html.includes(copy),copy);
+  assert.match(html,/href="\/#plans">Выбрать Smart DNS/);
+  assert.match(html,/href="\/chatgpt">VPN и Smart DNS для ChatGPT/);
+  assert.ok(!html.includes('/auth/')&&!html.includes('/sub/'));
+});
+
+test('ChatGPT guide distinguishes DNS, account, model errors, and links to supported configuration',()=>{
+  const html=renderSeoPage('/chatgpt')!;
+  assert.match(html,/<h1>VPN и Smart DNS для ChatGPT<\/h1>/);
+  for(const copy of ['С чего начать','не покупайте VPN','WebSocket','загрузкой файлов или голосовым режимом','не увеличивают лимиты запросов','Это тарифы MNEBYVPN, а не подписка ChatGPT','доступ из неподдерживаемых стран может привести к ограничениям аккаунта'])assert.ok(html.includes(copy),copy);
+  assert.match(html,/href="\/#plans">Сравнить тарифы VPN и Smart DNS/);
+  assert.match(html,/href="\/smart-dns">Настройка Smart DNS на устройстве/);
+  const home=readFileSync(new URL('../apps/web/public/index.html',import.meta.url),'utf8');
+  assert.match(home,/href="\/chatgpt">VPN и Smart DNS для ChatGPT/);
+  assert.match(home,/href="\/smart-dns">Smart DNS: настройка Android и iPhone/);
+  for(const page of SEO_PAGES.filter(p=>!['/smart-dns','/chatgpt'].includes(p.path)))
+    assert.ok(!renderSeoPage(page.path)!.includes('class="seo-connect-start"'),page.path);
+});

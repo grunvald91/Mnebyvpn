@@ -7,6 +7,7 @@ import http from 'node:http';
 import { readFileSync, copyFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {renderSeoPage} from '../apps/web/src/seo-pages.ts';
 
 const publicDir=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../apps/web/public');
 const plans=[
@@ -45,6 +46,8 @@ const server=http.createServer((req,res)=>{
     res.writeHead(200,{'Content-Type':'application/json'});
     res.end(JSON.stringify({available:true,tickets:[]}));return;
   }
+  const guide=renderSeoPage(url.pathname);
+  if(guide){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});res.end(guide);return;}
   const asset=url.pathname==='/'?'/index.html':url.pathname;
   const pathname=path.resolve(publicDir,'.'+asset);
   if(!pathname.startsWith(publicDir+path.sep)){
@@ -1422,6 +1425,35 @@ for(const [width,height] of [[320,568],[390,844],[844,390],[1440,900]]){
   await page.screenshot({path:file,type:'jpeg',quality:82,fullPage:true});
   console.log('AUDIT_ABOUT_DIALOG=open');
   await page.close();
+}
+// Public SEO guides must remain readable and linked on narrow devices without JS.
+for(const route of ['/smart-dns','/chatgpt','/gemini']){
+  for(const [width,height] of [[320,568],[390,844],[1440,900]]){
+    const context=await browser.newContext({javaScriptEnabled:false,viewport:{width,height}});
+    const page=await context.newPage();
+    await page.goto(base+route,{waitUntil:'load'});
+    const metrics=await page.evaluate(()=>{
+      const all=[...document.querySelectorAll('h1')];
+      const cta=document.querySelector('.seo-top a[href="/#plans"]');
+      const header=document.querySelector('.seo-header');
+      const quick=document.querySelector('.seo-connect-start,.seo-gemini-start');
+      const rect=cta?.getBoundingClientRect();
+      return {h1:all.length,width:innerWidth,scrollWidth:document.documentElement.scrollWidth,
+        quickVisible:!!quick&&quick.getBoundingClientRect().width>0,
+        headerFits:header.scrollWidth<=header.clientWidth+1,
+        ctaFits:!!rect&&rect.left>=0&&rect.right<=innerWidth+1&&rect.width>0,
+        ctaText:cta?.textContent?.trim()||''};
+    });
+    if(metrics.h1!==1||metrics.scrollWidth>width+1||!metrics.quickVisible||
+       !metrics.headerFits||!metrics.ctaFits||!metrics.ctaText){
+      failed=true;console.error('SEO_GUIDE_LAYOUT_FAILED='+JSON.stringify({route,width,metrics}));
+    }else console.log('SEO_GUIDE_LAYOUT_PASS='+route+' '+width+'x'+height);
+    if(width===390||width===1440){
+      const file=process.env.RUNNER_TEMP+'/mnebyvpn-audit-20-'+route.slice(1)+'-'+width+'x'+height+'.jpg';
+      await page.screenshot({path:file,type:'jpeg',quality:82,fullPage:true});
+    }
+    await context.close();
+  }
 }
 // Build one self-contained HTML gallery in the downloadable workflow artifact.
 const auditFiles=readdirSync(process.env.RUNNER_TEMP)
