@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           export VISUAL_PLAYWRIGHT_PACKAGE="$RUNNER_TEMP/mnebyvpn-visual/node_modules/playwright/index.mjs"
-          node tests/visual-journey-preview.mjs
+          node --experimental-strip-types tests/visual-journey-preview.mjs
       - name: Keep screenshot evidence
         if: always()
         uses: actions/upload-artifact@v4

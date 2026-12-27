@@ -75,3 +75,19 @@
 .seo-gemini-prices p{color:#bacde0;font-size:13px;line-height:1.6}
 .seo-gemini-start>a{margin-top:12px;margin-right:12px;max-width:100%;white-space:normal}
 @media(max-width:620px){.seo-gemini-start{padding:18px}.seo-gemini-steps{grid-template-columns:1fr;gap:8px}.seo-gemini-prices ul{display:grid;gap:8px}}
+
+/* Page-specific setup summaries; real device setup is described below. */
+.seo-connect-start{max-width:1040px;margin:28px auto;padding:24px;border:1px solid rgba(131,214,217,.18);background:#102037;border-radius:20px}
+.seo-connect-start h2{margin:0 0 16px;font-size:clamp(22px,2.7vw,28px)}
+.seo-connect-start h3{margin:0 0 8px;font-size:18px}
+.seo-connect-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:0 0 20px;padding:0;list-style-position:inside}
+.seo-connect-grid>*{min-width:0;padding:16px;border-radius:12px;background:#0d192b;color:#c6f4ef}
+.seo-connect-grid p{margin:8px 0;color:#cedbea;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+.seo-connect-grid a{color:#96eff7;text-decoration:underline;text-underline-offset:3px}
+.seo-connect-prices{display:flex;flex-wrap:wrap;list-style:none;padding:0;gap:12px 24px;color:#cedbea}
+.seo-connect-prices strong{color:#c6f4ef}
+.seo-snapshot{color:#bacde0;font-size:13px;line-height:1.6}
+.seo-connect-start>a{margin-top:12px;margin-right:12px;max-width:100%;white-space:normal}
+@media(max-width:620px){.seo-connect-start{padding:18px}.seo-connect-grid{grid-template-columns:1fr;gap:8px}.seo-connect-prices{display:grid;gap:8px}}
+
+@media(max-width:420px){.seo-header{flex-wrap:wrap;gap:8px;padding-block:8px}.seo-header nav{flex-wrap:wrap}.seo-top .button{max-width:100%;white-space:normal}}

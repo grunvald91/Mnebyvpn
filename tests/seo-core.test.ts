@@ -107,8 +107,9 @@ test('sitemap lastmod reflects only explicitly recorded meaningful public update
   const xml=renderSitemap(origin);
   const updated=[...xml.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>([^<]+)<\/lastmod><\/url>/g)];
   assert.deepEqual(updated.map(x=>[x[1],x[2]]),[
-    [origin+'/','2026-12-27'],[origin+'/gemini','2026-12-27'],
+    [origin+'/','2026-12-27'],[origin+'/smart-dns','2026-12-27'],
+    [origin+'/chatgpt','2026-12-27'],[origin+'/gemini','2026-12-27'],
   ]);
   assert.equal(renderSitemap(origin),xml,'dates must not change on request or rebuild');
-  assert.equal((xml.match(/<lastmod>/g)??[]).length,2);
+  assert.equal((xml.match(/<lastmod>/g)??[]).length,4);
 });
