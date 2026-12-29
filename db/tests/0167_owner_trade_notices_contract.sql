@@ -11,7 +11,11 @@ BEGIN
     SELECT * INTO plan FROM billing_plans WHERE product=p AND enabled AND rub_minor IS NOT NULL ORDER BY id LIMIT 1;
     IF NOT FOUND THEN RAISE EXCEPTION 'No fixture plan for %',p; END IF;
     provider_name:=(ARRAY['telegram_stars','prodamus','yookassa'])[idx];
-    INSERT INTO accounts(id,telegram_user_id) VALUES(acc,899990000+idx);
+    IF idx=3 THEN
+      INSERT INTO accounts(id,email_address) VALUES(acc,'owner-trade-web@example.test');
+    ELSE
+      INSERT INTO accounts(id,telegram_user_id) VALUES(acc,899990000+idx);
+    END IF;
     INSERT INTO orders(id,account_id,product,provider,amount_minor,currency)
       VALUES(ord,acc,p,provider_name,100,CASE WHEN idx=1 THEN 'XTR' ELSE 'RUB' END);
     INSERT INTO order_terms(order_id,plan_id,plan_title,duration_seconds,dns_quota_bytes,
@@ -21,7 +25,7 @@ BEGIN
     INSERT INTO orders(id,account_id,product,provider,amount_minor,currency,state)
       VALUES(trial,acc,p,'internal_trial',0,'XTR','TRIAL');
     INSERT INTO trial_grants(telegram_user_id,account_id,order_id,product)
-      VALUES(899990000+idx,acc,trial,p);
+      VALUES(CASE WHEN idx=3 THEN NULL ELSE 899990000+idx END,acc,trial,p);
     IF idx=3 THEN
       UPDATE orders SET state='PAID' WHERE id=ord;
       INSERT INTO provider_captures(provider,transaction_id,order_id)
