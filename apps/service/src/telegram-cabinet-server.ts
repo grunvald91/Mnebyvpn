@@ -36,6 +36,8 @@ import {sendPersonalDnsMobileconfig} from '../../../packages/dns-policy/src/pers
 import {ownerDnsKey,ownerDnsLinksAction,ownerDnsExpiryPrompt,ownerDnsExpiryReply,OWNER_DNS_EXPIRY_PROMPT} from './owner-dns-links.ts';
 import {OFFLINE_SALE_PROMPT,OFFLINE_PAIR_PROMPT,offlineSalePrompt,offlinePairPrompt,offlineSaleMenu,registerOfflineSale,registerOfflineSalePair,listOfflineSales,showOfflineSale} from './manual-sales.ts';
 
+import {PgOwnerTradeQueue,processOwnerTradeNotices} from '../../../packages/notifications/src/owner-trades.ts';
+
 const digest=process.env.TELEGRAM_WEBHOOK_SECRET_SHA256??'';
 if(!/^[a-f0-9]{64}$/.test(digest))
   throw new Error('TELEGRAM_WEBHOOK_SECRET_SHA256 is mandatory');
@@ -996,9 +998,32 @@ async function processUpdate(update:any){
     return oneAction(actor,dbUnavailable());
   }
 }
+// The standard production bot uses 8793; canaries use a different loopback
+// port. Never let a canary or tokenless test send genuine owner alerts.
+const ownerTradeEnabled=port===8793&&!!pool&&!!support?.botToken&&
+  process.env.MNEBYVPN_OWNER_TRADE_NOTICES_ENABLED!=='no';
+let ownerTradeLastPollOk=false;
+if(ownerTradeEnabled&&pool&&support){
+  const queue=new PgOwnerTradeQueue(pool);
+  let busy=false;
+  const poll=()=>{
+    if(busy)return;
+    busy=true;
+    void processOwnerTradeNotices(queue,support)
+      .then(result=>{
+        ownerTradeLastPollOk=true;
+        if(Object.values(result).some(Boolean))
+          console.info('MNEBYVPN_OWNER_TRADE_NOTICES '+JSON.stringify(result));
+      })
+      .catch(()=>{ownerTradeLastPollOk=false;console.error('MNEBYVPN_OWNER_TRADE_NOTICES_RETRY');})
+      .finally(()=>{busy=false;});
+  };
+  setTimeout(poll,1000).unref();
+  setInterval(poll,10_000).unref();
+}
 const server=createServer(async(req,res)=>{
   if(req.method==='GET'&&req.url==='/healthz'){
-    respond(res,200,{status:'ok',component:'telegram-primary-cabinet',databaseConfigured:!!pool});return;
+    respond(res,200,{status:'ok',component:'telegram-primary-cabinet',databaseConfigured:!!pool,ownerTradeNoticesEnabled:ownerTradeEnabled,ownerTradeLastPollOk});return;
   }
   if(req.method==='GET'&&req.url==='/readyz'){
     if(!pool){respond(res,503,{ready:false,reason:'DATABASE_NOT_CONFIGURED'});return;}
