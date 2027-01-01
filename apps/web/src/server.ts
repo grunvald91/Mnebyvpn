@@ -88,6 +88,7 @@ const support=supportConfig();
 const bridgeSecret=process.env.SUPPORT_BRIDGE_SECRET??'';
 const supportAuthKey=/^[a-f0-9]{64}$/.test(bridgeSecret)
   ?bridgeSecret:(support?.botToken??'');
+const supportTicketRoutesEnabled=!!support&&!!supportAuthKey;
 // No public operator API may ever authenticate with an empty HMAC key.
 const contactLimit=supportLimiter(3,15*60_000);
 const globalSupportLimit=supportLimiter(120,60_000);
@@ -1144,6 +1145,7 @@ if(req.method==='GET'&&url.pathname==='/api/support/status'){
     json(res,200,{available:ready});return;
   }
   if(req.method==='GET'&&url.pathname==='/api/support/ticket'){
+    if(!supportTicketRoutesEnabled){json(res,200,{status:'NONE'});return;}
     const matched=supportCookiePattern.exec(cookie(req,supportCookie)??'');
     if(!matched){json(res,200,{status:'NONE'});return;}
     const tokenHash=sessionHash(matched[2]);
@@ -1841,8 +1843,10 @@ if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('In
 async function purgeExpiredSupportTickets(){
   await pool.query("DELETE FROM website_support_tickets WHERE created_at<clock_timestamp()-interval '30 days'");
 }
-void purgeExpiredSupportTickets().catch(()=>{});
-setInterval(()=>{void purgeExpiredSupportTickets().catch(()=>{});},6*60*60_000).unref();
+if(supportTicketRoutesEnabled){
+  void purgeExpiredSupportTickets().catch(()=>{});
+  setInterval(()=>{void purgeExpiredSupportTickets().catch(()=>{});},6*60*60_000).unref();
+}
 if(support?.botToken){
   let supportFlushBusy=false;
   setInterval(()=>{
