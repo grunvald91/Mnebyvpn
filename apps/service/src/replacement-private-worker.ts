@@ -12,6 +12,7 @@ import {verifyReplacementProductionRelease} from '../../../packages/provisioning
 import {reconcileReplacementAwgOnce} from '../../../packages/provisioning/src/awg-replacement-scheduler.ts';
 import {buildReplacementDnsSnapshot} from '../../../packages/dns-policy/src/replacement-dns-snapshot.ts';
 import {buildReplacementXraySnapshot} from '../../../packages/provisioning/src/replacement-xray-snapshot.ts';
+import {recordAppliedXraySnapshot} from '../../../packages/provisioning/src/replacement-xray-publication.ts';
 import {deliverPrivateSnapshot} from '../../../packages/provisioning/src/replacement-private-snapshot-transport.ts';
 import {listenReplacementMeterUnix} from '../../../packages/dns-policy/src/replacement-dns-meter-unix.ts';
 import {makeReplacementTelemtAdmin,reconcileReplacementTelemtOne} from '../../../packages/web/src/replacement-telemt-mirror.ts';
@@ -88,8 +89,12 @@ async function main(){
     const kind=cfg.mode,release=hash(c.privateReleaseSha256),pin={nodeId:node.nodeId,countryCode:node.country.toUpperCase() as 'FI'|'DE',privateReleaseSha256:release,controllerPublicSha256:controllerSha256};
     const seed=kind==='xray'?Buffer.from(secret(c.identitySeedFile),'hex'):null;
     tick=async()=>{
-     const snapshot=kind==='dns'?await buildReplacementDnsSnapshot(db,pin,signer):await buildReplacementXraySnapshot(db,pin,signer,seed!);
-     deliverPrivateSnapshot(node,c.snapshotReview,files,kind,release,snapshot);
+     if(kind==='dns'){
+      const snapshot=await buildReplacementDnsSnapshot(db,pin,signer);deliverPrivateSnapshot(node,c.snapshotReview,files,kind,release,snapshot);
+     }else{
+      const snapshot=await buildReplacementXraySnapshot(db,pin,signer,seed!);const delivered=deliverPrivateSnapshot(node,c.snapshotReview,files,kind,release,snapshot);
+      await recordAppliedXraySnapshot(db,snapshot,delivered.receipt,signer,node.nodePublicSpki);
+     }
     };interval=20000;
    }
   }

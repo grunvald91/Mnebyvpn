@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,generateKeyPairSync,sign,randomUUID} from 'node:crypto';
+import {signReplacementXraySnapshot,replacementXraySnapshotTranscript} from '../packages/provisioning/src/replacement-xray-snapshot.ts';
+import {snapshotReceiptTranscript} from '../packages/provisioning/src/replacement-private-snapshot-transport.ts';
+import {recordAppliedXraySnapshot,verifyXrayPublicationConfig,xrayPublicationTranscript,replacementXrayLines,replacementXrayPublicationsFromEnv} from '../packages/provisioning/src/replacement-xray-publication.ts';
+test('only signed applied membership may add new Xray profiles; no UUID stored in receipt cache',async()=>{
+ const controller=generateKeyPairSync('ed25519'),node=generateKeyPairSync('ed25519'),now=Date.now(),seed=Buffer.alloc(32,7),nodeId='rebuild-fi-fixture175',eid=randomUUID();
+ const sha=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex'),ctl=controller.publicKey.export({type:'spki',format:'der'}),np=node.publicKey.export({type:'spki',format:'der'});
+ const pin={nodeId,countryCode:'FI' as const,privateReleaseSha256:'a'.repeat(64),controllerPublicSha256:sha(ctl)};
+ const owner={entitlementId:eid,revision:1,expiresAt:new Date(now+3600000)};
+ const ss=signReplacementXraySnapshot(pin,{revision:1,issuedAt:new Date(now).toISOString(),validUntil:new Date(now+90000).toISOString(),grants:[{entitlementId:eid,billingRevision:1,expiresAt:owner.expiresAt.toISOString()}]},controller.privateKey,seed,now);
+ const digest=sha(replacementXraySnapshotTranscript(ss));
+ const ack={schemaVersion:1,nodeId,kind:'xray',privateReleaseSha256:pin.privateReleaseSha256,revision:1,snapshotSha256:digest,appliedAt:new Date(now).toISOString(),signature:''};
+ ack.signature=sign(null,snapshotReceiptTranscript(ack),node.privateKey).toString('base64url');
+ let member:unknown;
+ await recordAppliedXraySnapshot({query:async(sql,args)=>{assert.ok(sql.includes('replacement_xray_record_applied_snapshot'));
+  const rows=JSON.parse(String(args[6]));assert.ok(!String(args[6]).includes(ss.grants[0].credential));member=rows[0];return {rows:[{recorded:true}]};}},ss,ack,controller.privateKey,np.toString('base64url'),now);
+ const approval={schemaVersion:1,nodeId,endpointHost:nodeId+'.mnebyvpn.site',wsPort:8443,wsPath:'/mnebyvpn-vpn/ws',realityPort:2053,realityPublicKey:Buffer.alloc(32,9).toString('base64url'),realityShortId:'b'.repeat(16),nodePublicSha256:sha(np),controllerPublicSha256:sha(ctl),privateReleaseSha256:pin.privateReleaseSha256,externalProofSha256:'c'.repeat(64),subscriberPublicationAllowed:true,signature:Buffer.alloc(64).toString('base64url')};
+ const message=xrayPublicationTranscript(approval);approval.signature=sign(null,message,controller.privateKey).toString('base64url');
+ const config=verifyXrayPublicationConfig({approval,expectedPublicationSha256:sha(message),controllerPublicSpki:ctl.toString('base64url'),identitySeedHex:seed.toString('hex')});
+ const material={nodePublicSpki:np.toString('base64url'),releaseSha256:pin.privateReleaseSha256,publicationSha256:sha(message),externalProofSha256:approval.externalProofSha256,receipt:ack,assertion:member};
+ const lines=replacementXrayLines(config,owner,material,now);assert.equal(lines.length,2);assert.ok(lines.every(x=>x.startsWith('vless://'+ss.grants[0].credential)));
+ assert.ok(lines[1].includes('%2Fmnebyvpn-vpn%2Fws'));
+ assert.deepEqual(replacementXrayLines(config,{...owner,revision:2},material,now),[]);
+ assert.deepEqual(replacementXrayLines(config,owner,material,now+91000),[]);
+ assert.deepEqual(replacementXrayPublicationsFromEnv('no','{invalid'),[]);
+});

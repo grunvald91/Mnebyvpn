@@ -32,7 +32,7 @@ export function snapshotReceiptTranscript(r:Record<string,unknown>):Buffer{
 }
 export function deliverPrivateSnapshot(node:VerifiedReplacementNode,review:unknown,files:ReplacementSshFiles,kind:'dns'|'xray',
  releaseSha256:string,snapshot:Snapshot,{runner=spawnSync,read=readProtectedReplacementFile,now=Date.now,productionSshSha256}:
- {runner?:Runner;read?:(path:string,max:number)=>Buffer;now?:()=>number;productionSshSha256?:string}={}):{delivered:true;revision:number;receiptSha256:string;publicActivation:false}{
+ {runner?:Runner;read?:(path:string,max:number)=>Buffer;now?:()=>number;productionSshSha256?:string}={}):{delivered:true;revision:number;receiptSha256:string;receipt:Record<string,unknown>;publicActivation:false}{
  const r=snapshotDeliveryReview(node,review,productionSshSha256);
  require(SHA.test(releaseSha256)&&snapshot.nodeId===node.nodeId&&snapshot.countryCode===node.country.toUpperCase()&&r.allowedKinds.includes(kind)&&
  Number.isSafeInteger(snapshot.revision)&&snapshot.revision>=1&&snapshot.revision<=1_000_000_000&&Date.parse(snapshot.validUntil)>now()&&Date.parse(snapshot.issuedAt)<=now()+15000);
@@ -60,5 +60,5 @@ export function deliverPrivateSnapshot(node:VerifiedReplacementNode,review:unkno
  ack.snapshotSha256===replacementSha(transcript)&&typeof ack.appliedAt==='string'&&Number.isFinite(Date.parse(ack.appliedAt))&&new Date(ack.appliedAt).toISOString()===ack.appliedAt&&Math.abs(now()-Date.parse(ack.appliedAt))<=30000);
  const publicKey=createPublicKey({key:Buffer.from(node.nodePublicSpki,'base64url'),format:'der',type:'spki'});
  const receipt=snapshotReceiptTranscript(ack);require(verify(null,receipt,publicKey,sig(ack.signature)));
- return {delivered:true,revision:snapshot.revision,receiptSha256:replacementSha(receipt),publicActivation:false};
+ return {delivered:true,revision:snapshot.revision,receiptSha256:replacementSha(receipt),receipt:ack,publicActivation:false};
 }

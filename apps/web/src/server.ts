@@ -27,6 +27,8 @@ import {deriveSubscriptionAwgIdentity,verifiedIncyAwgLine}
   from '../../../packages/provisioning/src/awg-in-subscription.ts';
 import {replacementPublicationsFromEnv,loadReplacementSubscriptionLine}
   from '../../../packages/provisioning/src/awg-replacement-subscription.ts';
+import {replacementXrayPublicationsFromEnv,loadReplacementXrayLines}
+  from '../../../packages/provisioning/src/replacement-xray-publication.ts';
 import {germanTransportsWithReality,germanTransportsWithXhttp,germanWebSocketOnly,
   keepSupportedAdditionalTransport,incySubscriptionHeaders,
   incyExpiredSubscriptionHeaders,incyExpiredSubscriptionBody,
@@ -181,6 +183,11 @@ const replacementAwgPublications=(()=>{
   try{return replacementPublicationsFromEnv(process.env.WEB_REPLACEMENT_AWG_PUBLICATION_ENABLED,
     process.env.WEB_REPLACEMENT_AWG_PUBLICATION_JSON);}
   catch{console.error('Replacement AWG publication configuration unavailable');return [];}
+})();
+const replacementXrayPublications=(()=>{
+  try{return replacementXrayPublicationsFromEnv(process.env.WEB_REPLACEMENT_XRAY_PUBLICATION_ENABLED,
+    process.env.WEB_REPLACEMENT_XRAY_PUBLICATION_JSON);}
+  catch{console.error('Replacement Xray publication configuration unavailable');return [];}
 })();
 const awgSubscriptionIdentityRoot=awgInSubscriptionEnabled
   ?required('AWG_INCY_SUBSCRIPTION_SEED'):'';
@@ -1046,6 +1053,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
           const line=await loadReplacementSubscriptionLine(subscriptionPool,reviewed,owner,sessionHash(subMatch[1]));
           if(line)lines.push(line);
         }catch{console.error('Replacement AWG subscription entry unavailable');}
+      }
+      for(const reviewed of replacementXrayPublications){
+        try{lines.push(...await loadReplacementXrayLines(subscriptionPool,reviewed,owner,sessionHash(subMatch[1])));}
+        catch{console.error('Replacement Xray subscription entry unavailable');}
       }
       return lines;
     };
