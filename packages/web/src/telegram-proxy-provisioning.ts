@@ -3,6 +3,7 @@
  * Failure does not issue a working customer link or claim server verification.
  */
 import {createHash,randomBytes} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import type {Pool} from 'pg';
 import {openProxySecret,sealProxySecret} from './telegram-proxy-bonus.ts';
 
@@ -51,13 +52,13 @@ export class TelemtAdminClient implements TelemtAdministrator{
       throw Error('Telemt admin auth not configured');
     this.origin=url.origin;
   }
-  private async call(method:string,path:string,body?:Record<string,unknown>):
+  private async call(method:string,path:string,body?:Record<string,unknown>,timeoutMs=8000):
       Promise<{status:number;data:Record<string,unknown>|null}>{
     const response=await this.transport(this.origin+path,{
       method,headers:{Authorization:this.authHeader,
         ...(body?{'Content-Type':'application/json'}:{})},
       body:body?JSON.stringify(body):undefined,
-      signal:AbortSignal.timeout(8000),redirect:'error',cache:'no-store',
+      signal:AbortSignal.timeout(timeoutMs),redirect:'error',cache:'no-store',
     });
     if(response.status===404)return {status:404,data:null};
     if(response.status===409)return {status:409,data:null};
@@ -69,9 +70,9 @@ export class TelemtAdminClient implements TelemtAdministrator{
        Array.isArray(parsed.data))throw Error('Telemt success envelope missing');
     return {status:response.status,data:parsed.data as Record<string,unknown>};
   }
-  async get(username:string):Promise<TelemtUser|null>{
+  async get(username:string,timeoutMs=8000):Promise<TelemtUser|null>{
     if(!/^dns_[0-9a-f]{24}$/.test(username))throw Error('Invalid Telemt username');
-    const response=await this.call('GET','/v1/users/'+username);
+    const response=await this.call('GET','/v1/users/'+username,undefined,timeoutMs);
     if(response.status===404)return null;
     const data=response.data;
     if(!data||data.username!==username||
@@ -111,10 +112,22 @@ export class TelemtAdminClient implements TelemtAdministrator{
       });
       if(patched.status!==200&&patched.status!==202)return false;
     }
-    const current=await this.get(username);
-    return current?.enabled===true&&current.in_runtime===true&&
-      current.expiration_rfc3339!==undefined&&
-      Date.parse(String(current.expiration_rfc3339))===expiresAt.getTime();
+    // Telemt 3.5.17 accepts a mutation before its runtime map is updated.
+    // Wait only on the exact enabled identity and expiry; never retry a write,
+    // a missing/disabled identity, mismatched expiry, or a malformed response.
+    const deadline=performance.now()+2500;
+    for(let attempt=0;attempt<6;attempt++){
+      const remaining=Math.floor(deadline-performance.now());
+      if(remaining<=0||expiresAt.getTime()<=Date.now())return false;
+      const current=await this.get(username,remaining);
+      if(!current||current.enabled!==true||
+        Date.parse(String(current.expiration_rfc3339))!==expiresAt.getTime())return false;
+      if(performance.now()>=deadline||expiresAt.getTime()<=Date.now())return false;
+      if(current.in_runtime===true)return true;
+      if(attempt===5)return false;
+      await delay(Math.min(500,Math.max(0,deadline-performance.now())));
+    }
+    return false;
   }
   async disable(username:string):Promise<boolean>{
     const before=await this.get(username);

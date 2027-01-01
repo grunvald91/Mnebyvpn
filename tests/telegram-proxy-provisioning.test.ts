@@ -71,3 +71,70 @@ test('Telemt rejects bare or false-success JSON envelopes, not just HTTP errors'
     await assert.rejects(admin.get(name),/Telemt success envelope missing/);
   }
 });
+
+test('202 accepted: wait for the exact identity to enter runtime without sending another mutation',async()=>{
+  let reads=0,writes=0;
+  const transport=(async(_url:string,init?:RequestInit)=>{
+    if(init?.method==='POST'){
+      writes++;
+      return new Response(JSON.stringify({ok:true,data:{user:state,secret}}),{status:202});
+    }
+    reads++;
+    if(reads===1)return new Response('',{status:404});
+    return new Response(JSON.stringify({ok:true,data:{...state,in_runtime:reads>=4}}),{status:200});
+  }) as typeof fetch;
+  const admin=new TelemtAdminClient('http://127.0.0.1:9096/','Bearer '+secret,transport);
+  assert.equal(await admin.ensure(name,secret,expiry,false),true);
+  assert.equal(writes,1);
+  assert.equal(reads,4);
+});
+test('accepted mutation does not wait on missing, disabled or wrong-expiry identities',async()=>{
+  const mismatches=[null,{...state,enabled:false,in_runtime:false},
+    {...state,expiration_rfc3339:'2030-01-05T00:00:01Z',in_runtime:false}];
+  for(const candidate of mismatches){
+    let reads=0,writes=0;
+    const transport=(async(_url:string,init?:RequestInit)=>{
+      if(init?.method==='POST'){
+        writes++;
+        return new Response(JSON.stringify({ok:true,data:{user:state,secret}}),{status:202});
+      }
+      reads++;
+      if(reads===1||candidate===null)return new Response('',{status:404});
+      return new Response(JSON.stringify({ok:true,data:candidate}),{status:200});
+    }) as typeof fetch;
+    const admin=new TelemtAdminClient('http://127.0.0.1:9096/','Bearer '+secret,transport);
+    assert.equal(await admin.ensure(name,secret,expiry,false),false);
+    assert.equal(writes,1);
+    assert.equal(reads,2);
+  }
+});
+test('accepted mutation rejects a mismatched runtime username without retry',async()=>{
+  let reads=0,writes=0;
+  const transport=(async(_url:string,init?:RequestInit)=>{
+    if(init?.method==='POST'){
+      writes++;
+      return new Response(JSON.stringify({ok:true,data:{user:state,secret}}),{status:202});
+    }
+    if(++reads===1)return new Response('',{status:404});
+    return new Response(JSON.stringify({ok:true,data:{...state,username:'dns_'+'f'.repeat(24),in_runtime:false}}),{status:200});
+  }) as typeof fetch;
+  const admin=new TelemtAdminClient('http://127.0.0.1:9096/','Bearer '+secret,transport);
+  await assert.rejects(admin.ensure(name,secret,expiry,false),/Telemt state unverified/);
+  assert.equal(writes,1);
+  assert.equal(reads,2);
+});
+test('never-active runtime acknowledgement times out, with exactly one mutation',async()=>{
+  let reads=0,writes=0;
+  const transport=(async(_url:string,init?:RequestInit)=>{
+    if(init?.method==='POST'){
+      writes++;
+      return new Response(JSON.stringify({ok:true,data:{user:state,secret}}),{status:202});
+    }
+    if(++reads===1)return new Response('',{status:404});
+    return new Response(JSON.stringify({ok:true,data:{...state,in_runtime:false}}),{status:200});
+  }) as typeof fetch;
+  const admin=new TelemtAdminClient('http://127.0.0.1:9096/','Bearer '+secret,transport);
+  assert.equal(await admin.ensure(name,secret,expiry,false),false);
+  assert.equal(writes,1);
+  assert.ok(reads>=2&&reads<=7);
+});
