@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign,randomUUID} from 'node:crypto';
+import {replacementFixture} from './fixtures/awg-replacement-fixture.ts';
+import {verifyReplacementNode,replacementSha} from '../packages/provisioning/src/awg-replacement-admission.ts';
+import {deliverPrivateSnapshot,snapshotReceiptTranscript,snapshotDeliveryReview} from '../packages/provisioning/src/replacement-private-snapshot-transport.ts';
+import {signReplacementDnsSnapshot,replacementDnsSnapshotTranscript} from '../packages/dns-policy/src/replacement-dns-snapshot.ts';
+import {signReplacementXraySnapshot,replacementXraySnapshotTranscript} from '../packages/provisioning/src/replacement-xray-snapshot.ts';
+test('signed private snapshots use dedicated pinned forced SSH and exact receipt',()=>{
+ const f=replacementFixture(),node=verifyReplacementNode(f.review),key=generateKeyPairSync('ed25519'),now=Date.now();
+ const blob=Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020','hex'),key.publicKey.export({type:'spki',format:'der'}).subarray(12)]);
+ const review={schemaVersion:1,nodeId:node.nodeId,stageHostname:node.endpointHost,sshPublic:'ssh-ed25519 '+blob.toString('base64'),sshSha256:replacementSha(blob),allowedKinds:['dns','xray'],approvedForPrivateSnapshotDelivery:true,subscriberPublicationAllowed:false};
+ const pin={nodeId:node.nodeId,countryCode:'FI' as const,controllerPublicSha256:replacementSha(Buffer.from(node.controllerPublicSpki,'base64url')),privateReleaseSha256:'a'.repeat(64)};
+ const common={revision:1,issuedAt:new Date(now).toISOString(),validUntil:new Date(now+90000).toISOString()};
+ const eid=randomUUID(),expiresAt=new Date(now+3600000).toISOString();
+ const dns=signReplacementDnsSnapshot(pin,{...common,grants:[{entitlementId:eid,credentialRevision:1,tokenSha256:'b'.repeat(64),expiresAt,state:'ACTIVE'}]},f.controller.privateKey,now);
+ const xray=signReplacementXraySnapshot(pin,{...common,grants:[{entitlementId:eid,billingRevision:1,expiresAt}]},f.controller.privateKey,Buffer.alloc(32,1),now);
+ const read=(p:string)=>{assert.equal(p,'/fixture/known');return Buffer.from(f.hostKnown);};
+ let tamper=false;
+ const runner=(exe:string,args:string[],options:{input?:string})=>{
+  if(exe==='/usr/bin/ssh-keygen')return {status:0,error:undefined,stdout:review.sshPublic+'\n',stderr:''};
+  assert.ok(args.includes('StrictHostKeyChecking=yes'));assert.equal(args.at(-1),'false');
+  const wire=JSON.parse(options.input!);const transcript=wire.kind==='dns'?replacementDnsSnapshotTranscript(wire.snapshot):replacementXraySnapshotTranscript(wire.snapshot);
+  const ack={schemaVersion:1,nodeId:node.nodeId,kind:wire.kind,privateReleaseSha256:wire.privateReleaseSha256,revision:wire.snapshot.revision,snapshotSha256:replacementSha(transcript),appliedAt:new Date(now).toISOString(),signature:''};
+  ack.signature=sign(null,snapshotReceiptTranscript(ack),f.node.privateKey).toString('base64url');if(tamper)ack.revision++;
+  return {status:0,error:undefined,stdout:JSON.stringify(ack)+'\n',stderr:''};
+ };
+ const files={sshIdentityFile:'/fixture/key',knownHostsFile:'/fixture/known'};
+ assert.equal(deliverPrivateSnapshot(node,review,files,'dns',pin.privateReleaseSha256,dns,{runner,read,now:()=>now}).delivered,true);
+ assert.equal(deliverPrivateSnapshot(node,review,files,'xray',pin.privateReleaseSha256,xray,{runner,read,now:()=>now}).publicActivation,false);
+ assert.throws(()=>snapshotDeliveryReview(node,{...review,sshSha256:node.deliverySshSha256}));
+ tamper=true;assert.throws(()=>deliverPrivateSnapshot(node,review,files,'dns',pin.privateReleaseSha256,dns,{runner,read,now:()=>now}));
+});
