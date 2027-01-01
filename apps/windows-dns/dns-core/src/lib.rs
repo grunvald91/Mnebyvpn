@@ -4,15 +4,21 @@
 use serde::{Deserialize, Serialize};
 
 mod dot;
+mod geo;
 mod udp_proxy;
-pub use dot::{probe_dot_pinned, probe_dot_strict, resolve_dot_addresses, DotProbeReport};
+pub use dot::{
+    normalize_dns_input, probe_dot_egress_ip, probe_dot_pinned, probe_dot_strict,
+    resolve_dot_addresses, DotProbeReport,
+};
+pub use geo::{detect_country, detect_country_from_host, is_valid_country_code};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use udp_proxy::{smoke_udp_dot_preview, LoopbackDnsServer, UdpDotPreview, UdpDotSmokeReport};
 
 static NEXT_DNS_ID: AtomicU16 = AtomicU16::new(0x5379);
-const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
+const QUERY_TIMEOUT: Duration = Duration::from_millis(3000);
+const PROBE_MAX_ATTEMPTS: u8 = 2;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EndpointProbe {
@@ -169,7 +175,7 @@ fn parse_reply(packet: &[u8], id: u16, requested_type: u16) -> Result<u16, &'sta
 /// Decode bounded DNS wire-format owner names, including compression.
 /// Compression pointers must point strictly backward and cannot form loops.
 /// Returns the expanded name and the position after the encoded name.
-fn decode_dns_name(packet: &[u8], mut cursor: usize) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn decode_dns_name(packet: &[u8], mut cursor: usize) -> Option<(Vec<u8>, usize)> {
     let mut name = Vec::new();
     let mut encoded_end = None;
     for _ in 0..128 {
@@ -210,35 +216,51 @@ fn probe_one(address: SocketAddr, qtype: u16) -> EndpointProbe {
     } else {
         "[::1]:0"
     };
-    let socket = match UdpSocket::bind(bind_addr) {
-        Ok(socket) => socket,
-        Err(_) => return EndpointProbe::failure("Не удалось создать локальный UDP-сокет"),
-    };
-    if socket.set_read_timeout(Some(QUERY_TIMEOUT)).is_err() {
-        return EndpointProbe::failure("Не удалось установить таймаут DNS");
+    let mut last_error = "Нет ответа от локального DNS (таймаут)";
+    for _ in 0..PROBE_MAX_ATTEMPTS {
+        let socket = match UdpSocket::bind(bind_addr) {
+            Ok(socket) => socket,
+            Err(_) => {
+                last_error = "Не удалось создать локальный UDP-сокет";
+                continue;
+            }
+        };
+        if socket.set_read_timeout(Some(QUERY_TIMEOUT)).is_err() {
+            last_error = "Не удалось установить таймаут DNS";
+            continue;
+        }
+        let id = NEXT_DNS_ID.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        if socket.send_to(&query_packet(id, qtype), address).is_err() {
+            last_error = "Локальный DNS-сервер недоступен";
+            continue;
+        }
+        let mut response = [0u8; 4096];
+        let (len, sender) = match socket.recv_from(&mut response) {
+            Ok(tuple) => tuple,
+            Err(_) => {
+                last_error = "Нет ответа от локального DNS (таймаут)";
+                continue;
+            }
+        };
+        if sender != address {
+            return EndpointProbe::failure("DNS-ответ получен с другого адреса");
+        }
+        match parse_reply(&response[..len], id, qtype) {
+            Ok(answer_count) => {
+                return EndpointProbe {
+                    ok: true,
+                    latency_ms: Some(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
+                    answer_count,
+                    error: None,
+                };
+            }
+            Err(error) => {
+                last_error = error;
+            }
+        }
     }
-    let id = NEXT_DNS_ID.fetch_add(1, Ordering::Relaxed);
-    let started = Instant::now();
-    if socket.send_to(&query_packet(id, qtype), address).is_err() {
-        return EndpointProbe::failure("Локальный DNS-сервер недоступен");
-    }
-    let mut response = [0u8; 4096];
-    let (len, sender) = match socket.recv_from(&mut response) {
-        Ok(tuple) => tuple,
-        Err(_) => return EndpointProbe::failure("Нет ответа от локального DNS (таймаут)"),
-    };
-    if sender != address {
-        return EndpointProbe::failure("DNS-ответ получен с другого адреса");
-    }
-    match parse_reply(&response[..len], id, qtype) {
-        Ok(answer_count) => EndpointProbe {
-            ok: true,
-            latency_ms: Some(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
-            answer_count,
-            error: None,
-        },
-        Err(error) => EndpointProbe::failure(error),
-    }
+    EndpointProbe::failure(last_error)
 }
 
 /// Both addresses are localhost-only; no system adapters or VPN routes are touched.

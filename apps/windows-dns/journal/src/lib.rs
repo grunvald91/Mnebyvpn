@@ -243,9 +243,32 @@ pub fn provision_for_installer() -> Result<(), String> {
 const CONFIG_NAME: &str = "controller-v1.json";
 const CONFIG_STAGING_NAME: &str = "controller-v1.writing";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+const MAX_SAVED_REGIONS: usize = 16;
+const PROFILE_FILE_PREFIX: &str = "profile-";
+const PROFILE_FILE_SUFFIX: &str = "-v1.json";
 const SYSTEM_RECORD_PREFIX: &str = "system-dns-";
 const SYSTEM_STAGING_SUFFIX: &str = ".writing";
 const MAX_SYSTEM_RECORDS: usize = 128;
+
+fn is_valid_region_code(region: &str) -> bool {
+    region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_lowercase())
+}
+
+fn validate_region_code(region: &str) -> Result<&str, String> {
+    if is_valid_region_code(region) {
+        Ok(region)
+    } else {
+        Err("Unsupported DNS profile country".into())
+    }
+}
+
+fn region_files(region: &str) -> Result<(String, String), String> {
+    let code = validate_region_code(region)?;
+    Ok((
+        format!("{PROFILE_FILE_PREFIX}{code}{PROFILE_FILE_SUFFIX}"),
+        format!("{PROFILE_FILE_PREFIX}{code}-v1.writing"),
+    ))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,17 +277,30 @@ pub struct ControllerConfig {
     pub enabled: bool,
     pub dot_host: String,
     pub upstream_addresses: Vec<std::net::SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
 }
 
 impl ControllerConfig {
-    pub fn region(&self) -> Option<&'static str> {
-        let (label, zone) = self.dot_host.split_once('.')?;
-        if label.len() != 12 || !label.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+    pub fn region(&self) -> Option<String> {
+        if let Some(code) = self.country.as_deref() {
+            if is_valid_region_code(code) {
+                return Some(code.to_owned());
+            }
+        }
+        let normalized = self
+            .dot_host
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let prefix = normalized.strip_suffix(".mnebyvpn.site")?;
+        let zone = prefix.rsplit('.').next()?;
+        if prefix == zone {
             return None;
         }
         match zone {
-            "dns.mnebyvpn.site" => Some("de"),
-            "fi.mnebyvpn.site" => Some("fi"),
+            "dns" => Some("de".to_owned()),
+            "fi" => Some("fi".to_owned()),
             _ => None,
         }
     }
@@ -272,6 +308,9 @@ impl ControllerConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("Unsupported DNS controller configuration version".into());
+        }
+        if let Some(code) = self.country.as_deref() {
+            validate_region_code(code)?;
         }
         let host = self.dot_host.as_str();
         if host.len() < 4
@@ -628,9 +667,8 @@ impl ProtectedJournal {
         self.read_profile_file(CONFIG_NAME)
     }
 
-    fn read_profile_file(&self, name: &str) -> Result<Option<ControllerConfig>, String> {
-        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
-        let path = self.inner.directory.join(name);
+    fn read_profile_file_in(dir: &Path, name: &str) -> Result<Option<ControllerConfig>, String> {
+        let path = dir.join(name);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -654,20 +692,15 @@ impl ProtectedJournal {
         Ok(Some(config))
     }
 
-    pub fn write_controller_config(&self, config: &ControllerConfig) -> Result<(), String> {
-        self.write_profile_file(CONFIG_NAME, CONFIG_STAGING_NAME, config)
-    }
-
-    fn write_profile_file(
-        &self,
+    fn write_profile_file_in(
+        dir: &Path,
         name: &str,
         staging_name: &str,
         config: &ControllerConfig,
     ) -> Result<(), String> {
-        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
         config.validate()?;
-        let staging = self.inner.directory.join(staging_name);
-        let target = self.inner.directory.join(name);
+        let staging = dir.join(staging_name);
+        let target = dir.join(name);
         if staging.exists() {
             return Err("An interrupted DNS controller configuration write requires review".into());
         }
@@ -688,35 +721,121 @@ impl ProtectedJournal {
         drop(file);
         fs::rename(&staging, &target)
             .map_err(|error| format!("Cannot commit controller configuration: {error}"))?;
-        if self.read_profile_file(name)?.as_ref() != Some(config) {
+        if Self::read_profile_file_in(dir, name)?.as_ref() != Some(config) {
             return Err("Controller configuration read-back mismatch".into());
         }
         Ok(())
     }
 
-    fn region_files(region: &str) -> Result<(&'static str, &'static str), String> {
-        match region {
-            "de" => Ok(("profile-de-v1.json", "profile-de-v1.writing")),
-            "fi" => Ok(("profile-fi-v1.json", "profile-fi-v1.writing")),
-            _ => Err("Unsupported DNS profile country".into()),
+    fn list_saved_regions_in(dir: &Path) -> Result<Vec<String>, String> {
+        let mut regions = Vec::new();
+        for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(code) = name
+                .strip_prefix(PROFILE_FILE_PREFIX)
+                .and_then(|tail| tail.strip_suffix(PROFILE_FILE_SUFFIX))
+            else {
+                continue;
+            };
+            if !is_valid_region_code(code) {
+                continue;
+            }
+            if matches!(Self::read_profile_file_in(dir, &name), Ok(Some(_)))
+                && !regions.iter().any(|existing| existing == code)
+            {
+                regions.push(code.to_owned());
+            }
         }
+        if let Ok(Some(current)) = Self::read_profile_file_in(dir, CONFIG_NAME) {
+            if let Some(region) = current.region() {
+                if !regions.iter().any(|existing| existing == &region) {
+                    regions.push(region);
+                }
+            }
+        }
+        regions.sort();
+        regions.truncate(MAX_SAVED_REGIONS);
+        Ok(regions)
+    }
+
+    fn delete_regional_profile_in(dir: &Path, region: &str) -> Result<(), String> {
+        let code = validate_region_code(region)?;
+        let current = Self::read_profile_file_in(dir, CONFIG_NAME)?;
+        if current.as_ref().is_some_and(|config| config.enabled) {
+            return Err("Сначала отключите Smart DNS перед удалением профиля".into());
+        }
+        let (name, _) = region_files(code)?;
+        let profile_path = dir.join(&name);
+        match fs::remove_file(&profile_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot remove regional DNS profile: {error}")),
+        }
+        if current
+            .as_ref()
+            .is_some_and(|config| config.region().as_deref() == Some(code))
+        {
+            let replacement = Self::list_saved_regions_in(dir)?
+                .into_iter()
+                .filter(|other| other != code)
+                .find_map(|other| {
+                    let (other_name, _) = region_files(&other).ok()?;
+                    Self::read_profile_file_in(dir, &other_name).ok().flatten()
+                });
+            if let Some(next_config) = replacement {
+                let disabled = ControllerConfig {
+                    enabled: false,
+                    ..next_config
+                };
+                Self::write_profile_file_in(dir, CONFIG_NAME, CONFIG_STAGING_NAME, &disabled)?;
+            } else {
+                match fs::remove_file(dir.join(CONFIG_NAME)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("Cannot remove controller configuration: {error}"))
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_profile_file(&self, name: &str) -> Result<Option<ControllerConfig>, String> {
+        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
+        Self::read_profile_file_in(&self.inner.directory, name)
+    }
+
+    pub fn write_controller_config(&self, config: &ControllerConfig) -> Result<(), String> {
+        self.write_profile_file(CONFIG_NAME, CONFIG_STAGING_NAME, config)
+    }
+
+    fn write_profile_file(
+        &self,
+        name: &str,
+        staging_name: &str,
+        config: &ControllerConfig,
+    ) -> Result<(), String> {
+        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
+        Self::write_profile_file_in(&self.inner.directory, name, staging_name, config)
     }
 
     pub fn read_regional_profile(&self, region: &str) -> Result<Option<ControllerConfig>, String> {
-        let (name, _) = Self::region_files(region)?;
+        let (name, _) = region_files(region)?;
         // Current controller remains canonical, including legacy installations.
         if let Some(current) = self.read_controller_config()? {
-            if current.region() == Some(region) {
+            if current.region().as_deref() == Some(region) {
                 return Ok(Some(ControllerConfig {
                     enabled: false,
                     ..current
                 }));
             }
         }
-        let profile = self.read_profile_file(name)?;
+        let profile = self.read_profile_file(&name)?;
         if profile
             .as_ref()
-            .is_some_and(|config| config.enabled || config.region() != Some(region))
+            .is_some_and(|config| config.enabled || config.region().as_deref() != Some(region))
         {
             return Err("Invalid stored regional DNS profile".into());
         }
@@ -725,16 +844,63 @@ impl ProtectedJournal {
 
     pub fn archive_regional_profile(&self, config: &ControllerConfig) -> Result<(), String> {
         if let Some(region) = config.region() {
-            let (name, staging) = Self::region_files(region)?;
+            let (name, staging) = region_files(&region)?;
             let archived = ControllerConfig {
                 enabled: false,
+                country: Some(region),
                 ..config.clone()
             };
-            if self.read_profile_file(name)?.as_ref() != Some(&archived) {
-                self.write_profile_file(name, staging, &archived)?;
+            if self.read_profile_file(&name)?.as_ref() != Some(&archived) {
+                self.write_profile_file(&name, &staging, &archived)?;
             }
         }
         Ok(())
+    }
+
+    pub fn list_saved_regions(&self) -> Result<Vec<String>, String> {
+        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
+        Self::list_saved_regions_in(&self.inner.directory)
+    }
+
+    fn remove_duplicate_host_profiles_in(
+        dir: &Path,
+        dot_host: &str,
+        keep_region: &str,
+    ) -> Result<(), String> {
+        let keep = validate_region_code(keep_region)?;
+        for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(code) = name
+                .strip_prefix(PROFILE_FILE_PREFIX)
+                .and_then(|tail| tail.strip_suffix(PROFILE_FILE_SUFFIX))
+            else {
+                continue;
+            };
+            if !is_valid_region_code(code) || code == keep {
+                continue;
+            }
+            if let Ok(Some(saved)) = Self::read_profile_file_in(dir, &name) {
+                if saved.dot_host.eq_ignore_ascii_case(dot_host) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_duplicate_host_profiles(
+        &self,
+        dot_host: &str,
+        keep_region: &str,
+    ) -> Result<(), String> {
+        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
+        Self::remove_duplicate_host_profiles_in(&self.inner.directory, dot_host, keep_region)
+    }
+
+    pub fn delete_regional_profile(&self, region: &str) -> Result<(), String> {
+        windows_acl::verify_existing_private_directory(&self.inner.directory)?;
+        Self::delete_regional_profile_in(&self.inner.directory, region)
     }
 }
 
@@ -1029,20 +1195,122 @@ mod system_dns_tests {
     }
 
     #[test]
-    fn regional_identity_preserves_legacy_germany_and_rejects_other_zones() {
+    fn regional_identity_supports_explicit_country_and_mneby_zones() {
         let mut profile = ControllerConfig {
             version: 1,
             enabled: false,
             dot_host: "abcdefghijkl.dns.mnebyvpn.site".into(),
             upstream_addresses: vec!["192.0.2.1:853".parse().unwrap()],
+            country: None,
         };
-        assert_eq!(profile.region(), Some("de"));
+        assert_eq!(profile.region().as_deref(), Some("de"));
         profile.dot_host = "mnopqrstuvwx.fi.mnebyvpn.site".into();
-        assert_eq!(profile.region(), Some("fi"));
-        profile.dot_host = "abcdefghijkl.de.mnebyvpn.site".into();
-        assert_eq!(profile.region(), None);
+        assert_eq!(profile.region().as_deref(), Some("fi"));
         profile.dot_host = "short.fi.mnebyvpn.site".into();
+        assert_eq!(profile.region().as_deref(), Some("fi"));
+        profile.dot_host = "node.by.mnebyvpn.site".into();
         assert_eq!(profile.region(), None);
+        profile.dot_host = "dns.example.net".into();
+        assert_eq!(profile.region(), None);
+        profile.country = Some("nl".into());
+        assert!(profile.validate().is_ok());
+        assert_eq!(profile.region().as_deref(), Some("nl"));
+        profile.country = Some("DE".into());
+        assert!(profile.validate().is_err());
+        profile.country = Some("../".into());
+        assert!(profile.validate().is_err());
+        profile.country = Some("usa".into());
+        assert!(profile.validate().is_err());
+        profile.country = Some("d1".into());
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn controller_config_deserializes_legacy_json_without_country() {
+        let raw = r#"{"version":1,"enabled":false,"dot_host":"abcdefghijkl.dns.mnebyvpn.site","upstream_addresses":["192.0.2.1:853"]}"#;
+        let parsed: ControllerConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.country, None);
+        assert!(parsed.validate().is_ok());
+        assert_eq!(parsed.region().as_deref(), Some("de"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn regional_profile_list_and_delete_manage_multiple_countries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let nl = ControllerConfig {
+            version: 1,
+            enabled: false,
+            dot_host: "dns.nl.example.com".into(),
+            upstream_addresses: vec!["192.0.2.1:853".parse().unwrap()],
+            country: Some("nl".into()),
+        };
+        let us = ControllerConfig {
+            version: 1,
+            enabled: false,
+            dot_host: "dns.us.example.com".into(),
+            upstream_addresses: vec!["192.0.2.2:853".parse().unwrap()],
+            country: Some("us".into()),
+        };
+        let (nl_name, nl_stage) = region_files("nl").unwrap();
+        let (us_name, us_stage) = region_files("us").unwrap();
+        ProtectedJournal::write_profile_file_in(path, &nl_name, &nl_stage, &nl).unwrap();
+        ProtectedJournal::write_profile_file_in(path, &us_name, &us_stage, &us).unwrap();
+        ProtectedJournal::write_profile_file_in(path, CONFIG_NAME, CONFIG_STAGING_NAME, &nl)
+            .unwrap();
+        assert_eq!(
+            ProtectedJournal::list_saved_regions_in(path).unwrap(),
+            vec!["nl", "us"]
+        );
+        assert!(ProtectedJournal::delete_regional_profile_in(path, "../").is_err());
+        ProtectedJournal::delete_regional_profile_in(path, "nl").unwrap();
+        assert_eq!(
+            ProtectedJournal::list_saved_regions_in(path).unwrap(),
+            vec!["us"]
+        );
+        assert_eq!(
+            ProtectedJournal::read_profile_file_in(path, CONFIG_NAME)
+                .unwrap()
+                .unwrap()
+                .region()
+                .as_deref(),
+            Some("us")
+        );
+        ProtectedJournal::delete_regional_profile_in(path, "us").unwrap();
+        assert!(ProtectedJournal::list_saved_regions_in(path)
+            .unwrap()
+            .is_empty());
+        assert!(ProtectedJournal::read_profile_file_in(path, CONFIG_NAME)
+            .unwrap()
+            .is_none());
+
+        // Re-detecting the same host under a different country cleans up the stale file.
+        let by_stale = ControllerConfig {
+            version: 1,
+            enabled: false,
+            dot_host: "abcdefghijkl.by.mnebyvpn.site".into(),
+            upstream_addresses: vec!["89.125.90.101:853".parse().unwrap()],
+            country: Some("by".into()),
+        };
+        let de_fixed = ControllerConfig {
+            country: Some("de".into()),
+            ..by_stale.clone()
+        };
+        let (by_name, by_stage) = region_files("by").unwrap();
+        let (de_name, de_stage) = region_files("de").unwrap();
+        ProtectedJournal::write_profile_file_in(path, &by_name, &by_stage, &by_stale).unwrap();
+        ProtectedJournal::write_profile_file_in(path, &de_name, &de_stage, &de_fixed).unwrap();
+        ProtectedJournal::remove_duplicate_host_profiles_in(
+            path,
+            "abcdefghijkl.by.mnebyvpn.site",
+            "de",
+        )
+        .unwrap();
+        assert_eq!(
+            ProtectedJournal::list_saved_regions_in(path).unwrap(),
+            vec!["de"]
+        );
     }
 
     #[test]
@@ -1052,6 +1320,7 @@ mod system_dns_tests {
             enabled: true,
             dot_host: "dns.example.net".into(),
             upstream_addresses: Vec::new(),
+            country: None,
         };
         assert!(config.validate().is_err());
         let disabled = ControllerConfig {
@@ -1068,6 +1337,7 @@ mod system_dns_tests {
             enabled: false,
             dot_host: "https://dns.example.net/dns-query".into(),
             upstream_addresses: Vec::new(),
+            country: None,
         };
         assert!(invalid_host.validate().is_err());
         let invalid_port = ControllerConfig {
@@ -1075,6 +1345,7 @@ mod system_dns_tests {
             enabled: true,
             dot_host: "dns.example.net".into(),
             upstream_addresses: vec!["192.0.2.1:443".parse().unwrap()],
+            country: None,
         };
         assert!(invalid_port.validate().is_err());
     }

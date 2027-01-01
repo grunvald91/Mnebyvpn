@@ -36,8 +36,74 @@ const RECOVERY_SERVICE_NAME: &str = "MnebyDnsRecovery";
 const SERVICE_NAME: &str = "MnebyDnsHealth";
 const CONTROL_ACK: u8 = 0x06;
 const CONTROL_REJECT: u8 = 0x15;
+const CONTROL_REJECT_ACTIVE: u8 = 0x16;
+const CONTROL_REJECT_RECOVERY: u8 = 0x17;
+const CONTROL_REJECT_HOST: u8 = 0x18;
+const CONTROL_REJECT_NO_PROFILE: u8 = 0x19;
+const CONTROL_REJECT_PROBE: u8 = 0x1a;
+const CONTROL_REJECT_TLS_OR_TCP: u8 = 0x1b;
 const CONTROL_CONFIGURE_AND_ENABLE: u8 = 0x32;
 const CONTROL_CONFIGURE_ONLY: u8 = 0x34;
+const CONTROL_SELECT_REGION: u8 = 0x38;
+const CONTROL_REMOVE_REGION: u8 = 0x39;
+
+fn classify_control_reject(error: &str) -> u8 {
+    let lower = error.to_lowercase();
+    if lower.contains("отключите") || lower.contains("восстановите исходный dns")
+    {
+        CONTROL_REJECT_ACTIVE
+    } else if lower.contains("нет сохранённого")
+        || lower.contains("сначала сохраните")
+        || lower.contains("не удалось найти профиль")
+        || lower.contains("не найден профиль")
+        || lower.contains("не найден сохранённый ip")
+    {
+        CONTROL_REJECT_NO_PROFILE
+    } else if lower.contains("tcp:853")
+        || lower.contains("tcp-соединение с dot")
+        || lower.contains("системный tls-контекст")
+    {
+        CONTROL_REJECT_TLS_OR_TCP
+    } else if lower.contains("dot отвечает") || lower.contains("проверка dns") {
+        CONTROL_REJECT_PROBE
+    } else if lower.contains("некорректн")
+        || lower.contains("не удалось разрешить")
+        || lower.contains("не найден ip")
+        || lower.contains("hostname")
+        || lower.contains("ascii")
+        || lower.contains("домен")
+        || lower.contains("локальные имена")
+        || lower.contains("полное dns-имя")
+    {
+        CONTROL_REJECT_HOST
+    } else if lower.contains("recovery") || lower.contains("восстановлен") {
+        CONTROL_REJECT_RECOVERY
+    } else {
+        CONTROL_REJECT
+    }
+}
+
+fn reject_message(code: u8) -> &'static str {
+    match code {
+        CONTROL_REJECT_ACTIVE => "Сначала выключите Smart DNS и дождитесь возврата исходного DNS.",
+        CONTROL_REJECT_RECOVERY => {
+            "Восстановление DNS не завершено. Сначала восстановите исходные настройки."
+        }
+        CONTROL_REJECT_HOST => {
+            "Некорректный или недоступный DoT-адрес. Проверьте имя сервера и интернет."
+        }
+        CONTROL_REJECT_NO_PROFILE => {
+            "Сохранённый профиль DNS не найден. Введите адрес в настройках."
+        }
+        CONTROL_REJECT_PROBE => {
+            "DoT-сервер не прошёл проверку DNS A/AAAA. Проверьте адрес и доступность порта 853."
+        }
+        CONTROL_REJECT_TLS_OR_TCP => {
+            "Не удалось подключиться к DoT-серверу (TCP 853 / TLS). Проверьте интернет и доступность порта 853."
+        }
+        _ => "Служба отклонила DNS-команду: проверьте статус и завершение восстановления",
+    }
+}
 const MAX_DOT_HOST_BYTES: usize = 253;
 const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 const FIRST_INSTANCE: u32 = 0x0008_0000; // FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -148,14 +214,37 @@ fn validate_server_is_registered_service(
 /// GUI-side read-only request. Never permits unsafe fallback to local file.
 pub fn read_service_status() -> Result<ServiceReport, String> {
     let pipe_name = wide(PIPE_NAME);
-    if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } == 0 {
-        return Err("Служба Windows недоступна: защищённый канал не найден".into());
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(PIPE_NAME)
-        .map_err(|err| format!("Не удалось открыть канал службы: {err}"))?;
+    let file = {
+        let mut connected = None;
+        let mut last_open_error = None;
+        for attempt in 0..4 {
+            if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), CLIENT_WAIT_MS) } != 0 {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(PIPE_NAME)
+                {
+                    Ok(candidate) => {
+                        connected = Some(candidate);
+                        break;
+                    }
+                    Err(err) => last_open_error = Some(err),
+                }
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        }
+        match connected {
+            Some(handle) => handle,
+            None => {
+                return Err(match last_open_error {
+                    Some(err) => format!("Не удалось открыть канал службы: {err}"),
+                    None => "Служба Windows недоступна: защищённый канал не найден".into(),
+                });
+            }
+        }
+    };
     validate_server_is_registered_service(file.as_raw_handle().cast(), SERVICE_NAME)?;
     let mut buf = Vec::new();
     let mut reader = BufReader::new(&file).take(MAX_FRAME as u64 + 1);
@@ -335,6 +424,8 @@ pub enum ControlRequest {
     ProbeSaved,
     SelectGermany,
     SelectFinland,
+    SelectRegion(String),
+    RemoveRegion(String),
     EmergencyRestore,
 }
 impl ControlRequest {
@@ -347,6 +438,8 @@ impl ControlRequest {
             Self::ProbeSaved => 0x35,
             Self::SelectGermany => 0x36,
             Self::SelectFinland => 0x37,
+            Self::SelectRegion(_) => CONTROL_SELECT_REGION,
+            Self::RemoveRegion(_) => CONTROL_REMOVE_REGION,
             Self::EmergencyRestore => 0x33,
         }
     }
@@ -419,15 +512,26 @@ fn send_request(
         file.write_all(&length.to_be_bytes())
             .and_then(|_| file.write_all(bytes))
             .map_err(|_| "Не удалось передать DoT-адрес службе".to_owned())?;
+    } else if let ControlRequest::SelectRegion(code) | ControlRequest::RemoveRegion(code) = &request
+    {
+        if !mnebydns_core::is_valid_country_code(code) {
+            return Err("Некорректный код страны DNS".to_owned());
+        }
+        file.write_all(code.as_bytes())
+            .map_err(|_| "Не удалось передать код страны службе".to_owned())?;
     }
     let mut reply = [0u8; 1];
     file.read_exact(&mut reply)
         .map_err(|_| "Служба DNS не подтвердила команду".to_owned())?;
     match reply[0] {
         CONTROL_ACK => Ok(()),
-        CONTROL_REJECT => Err(
-            "Служба отклонила DNS-команду: проверьте статус и завершение восстановления".to_owned(),
-        ),
+        CONTROL_REJECT
+        | CONTROL_REJECT_ACTIVE
+        | CONTROL_REJECT_RECOVERY
+        | CONTROL_REJECT_HOST
+        | CONTROL_REJECT_NO_PROFILE
+        | CONTROL_REJECT_PROBE
+        | CONTROL_REJECT_TLS_OR_TCP => Err(reject_message(reply[0]).to_owned()),
         _ => Err("Неизвестный ответ от службы DNS".to_owned()),
     }
 }
@@ -489,15 +593,31 @@ fn serve_control_client(
                     Ok(ControlRequest::ConfigureAndEnable(host))
                 }
             })()
+        } else if opcode[0] == CONTROL_SELECT_REGION || opcode[0] == CONTROL_REMOVE_REGION {
+            (|| -> Result<ControlRequest, String> {
+                let mut code_bytes = [0u8; 2];
+                read_control_exact(pipe, &mut code_bytes)?;
+                if !code_bytes.iter().all(|b| b.is_ascii_lowercase()) {
+                    return Err("Invalid country code in control request".to_owned());
+                }
+                let code = String::from_utf8(code_bytes.to_vec())
+                    .map_err(|_| "Invalid country code encoding".to_owned())?;
+                if opcode[0] == CONTROL_REMOVE_REGION {
+                    Ok(ControlRequest::RemoveRegion(code))
+                } else {
+                    Ok(ControlRequest::SelectRegion(code))
+                }
+            })()
         } else {
             ControlRequest::from_byte(opcode[0])
                 .ok_or_else(|| "Unsupported DNS control command".to_owned())
         };
-    let accepted = allowed.and_then(handler).is_ok();
-    let byte = if accepted {
-        CONTROL_ACK
-    } else {
-        CONTROL_REJECT
+    let byte = match allowed.and_then(handler) {
+        Ok(()) => CONTROL_ACK,
+        Err(error) => {
+            eprintln!("DNS control rejected: {error}");
+            classify_control_reject(&error)
+        }
     };
     let sent = bounded_io(pipe, "Control response", |overlapped, count| unsafe {
         WriteFile(pipe, (&byte as *const u8).cast(), 1, count, overlapped)
@@ -624,5 +744,55 @@ mod control_tests {
             ControlRequest::ConfigureOnly("dns.example.net".to_owned()).byte(),
             CONTROL_CONFIGURE_ONLY,
         );
+        assert_eq!(ControlRequest::from_byte(CONTROL_SELECT_REGION), None);
+        assert_eq!(ControlRequest::from_byte(CONTROL_REMOVE_REGION), None);
+        assert_eq!(
+            ControlRequest::SelectRegion("nl".to_owned()).byte(),
+            CONTROL_SELECT_REGION
+        );
+        assert_eq!(
+            ControlRequest::RemoveRegion("us".to_owned()).byte(),
+            CONTROL_REMOVE_REGION
+        );
+    }
+
+    #[test]
+    fn control_reject_codes_classify_and_format_accurately() {
+        assert_eq!(
+            classify_control_reject("Сначала отключите Smart DNS перед сменой сервера"),
+            CONTROL_REJECT_ACTIVE
+        );
+        assert_eq!(
+            classify_control_reject("DNS recovery is unfinished"),
+            CONTROL_REJECT_RECOVERY
+        );
+        assert_eq!(
+            classify_control_reject("Не удалось разрешить имя персонального DoT-сервера"),
+            CONTROL_REJECT_HOST
+        );
+        assert_eq!(
+            classify_control_reject("Нет сохранённого DNS выбранной страны"),
+            CONTROL_REJECT_NO_PROFILE
+        );
+        assert_eq!(
+            classify_control_reject(
+                "Не удалось найти профиль для выключения; откройте восстановление"
+            ),
+            CONTROL_REJECT_NO_PROFILE
+        );
+        assert_eq!(
+            classify_control_reject("DoT отвечает, но проверка DNS A/AAAA не завершилась"),
+            CONTROL_REJECT_PROBE
+        );
+        assert_eq!(
+            classify_control_reject(
+                "Не удалось установить TCP-соединение с DoT-сервером на порту 853"
+            ),
+            CONTROL_REJECT_TLS_OR_TCP
+        );
+        assert_eq!(classify_control_reject("other failure"), CONTROL_REJECT);
+        assert!(reject_message(CONTROL_REJECT_HOST).contains("DoT-адрес"));
+        assert!(reject_message(CONTROL_REJECT_ACTIVE).contains("выключите"));
+        assert!(reject_message(CONTROL_REJECT_TLS_OR_TCP).contains("TCP 853"));
     }
 }

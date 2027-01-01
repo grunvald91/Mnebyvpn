@@ -590,7 +590,7 @@ fn upgrade() -> io::Result<()> {
             "New service did not start: {start_error}; original service rollback: {rollback:?}"
         )));
     }
-    install_recovery_broker()?;
+    upgrade_or_install_recovery_broker()?;
     // A successful SCM start alone is insufficient: the new service must
     // expose an authenticated, fresh, disabled status with no pending backup.
     println!(
@@ -599,26 +599,114 @@ fn upgrade() -> io::Result<()> {
     Ok(())
 }
 
+/// Replace the independent recovery broker executable alongside the primary
+/// service during `upgrade`, keeping rollback copies in place.
+fn upgrade_or_install_recovery_broker() -> io::Result<()> {
+    let manager = service_manager(false)?;
+    let target =
+        PathBuf::from(env::var_os("ProgramFiles").ok_or_else(|| error("ProgramFiles missing"))?)
+            .join(INSTALL_DIR)
+            .join(RECOVERY_BIN);
+    let access = ServiceAccess::QUERY_STATUS
+        | ServiceAccess::QUERY_CONFIG
+        | ServiceAccess::STOP
+        | ServiceAccess::START;
+    let service = match manager.open_service(RECOVERY_SERVICE_NAME, access) {
+        Ok(service) => service,
+        Err(_) => return install_recovery_broker(),
+    };
+    let config = service.query_config().map_err(map_service)?;
+    if !is_our_service_path(&config.executable_path, &target) {
+        return Err(error(
+            "Unexpected recovery service executable path; refusing to upgrade it",
+        ));
+    }
+    let was_running =
+        service.query_status().map_err(map_service)?.current_state != ServiceState::Stopped;
+    let source = env::current_exe()?.with_file_name(SERVICE_BIN);
+    ensure_regular_file(&source)?;
+    let staged = target.with_extension("exe.staged");
+    let previous = target.with_extension("exe.previous");
+    let failed = target.with_extension("exe.failed");
+    if staged.exists() {
+        archive_upgrade_binary(&staged)?;
+    }
+    if failed.exists() {
+        archive_upgrade_binary(&failed)?;
+    }
+    if previous.exists() {
+        archive_upgrade_binary(&previous)?;
+    }
+    copy_new_binary(&source, &staged)?;
+    if was_running {
+        service.stop().map_err(map_service)?;
+        let deadline = Instant::now();
+        while deadline.elapsed() < Duration::from_secs(15) {
+            if service.query_status().map_err(map_service)?.current_state == ServiceState::Stopped {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        if service.query_status().map_err(map_service)?.current_state != ServiceState::Stopped {
+            let _ = fs::remove_file(&staged);
+            return Err(error(
+                "Recovery service did not stop; original recovery binary preserved",
+            ));
+        }
+    }
+    if let Err(err) = fs::rename(&target, &previous) {
+        let _ = fs::remove_file(&staged);
+        if was_running {
+            let _ = service.start::<&str>(&[]);
+        }
+        return Err(error(format!(
+            "Could not move original recovery binary: {err}"
+        )));
+    }
+    if let Err(err) = fs::rename(&staged, &target) {
+        let _ = fs::rename(&previous, &target);
+        if was_running {
+            let _ = service.start::<&str>(&[]);
+        }
+        return Err(error(format!(
+            "Failed to replace recovery service binary: {err}"
+        )));
+    }
+    if let Err(start_error) = service.start::<&str>(&[]).map_err(map_service) {
+        let _ = fs::rename(&target, &failed);
+        let _ = fs::rename(&previous, &target);
+        if was_running {
+            let _ = service.start::<&str>(&[]);
+        }
+        return Err(error(format!(
+            "Updated recovery service did not start; rolled back: {start_error}"
+        )));
+    }
+    Ok(())
+}
+
 fn enable(hostname: Option<&str>) -> io::Result<()> {
     // A user can choose a new hostname in Settings, or reuse the pinned DoT
     // endpoint already stored in protected ProgramData after a prior activation.
     let fresh = match hostname {
         Some(value) => {
-            let host = value.trim().to_ascii_lowercase();
+            let host = mnebydns_core::normalize_dns_input(value).map_err(error)?;
             let addresses = mnebydns_core::resolve_dot_addresses(&host).map_err(error)?;
-            Some((host, addresses))
+            let country = mnebydns_core::detect_country(&host, &addresses);
+            Some((host, addresses, country))
         }
         None => None,
     };
     ensure_service_installed()?;
     let journal = ProtectedJournal::open_service().map_err(error)?;
     journal.ensure_safe_to_enable().map_err(error)?;
-    let config = if let Some((host, addresses)) = fresh {
+    let config = if let Some((host, addresses, country)) = fresh {
         ControllerConfig {
             version: 1,
             enabled: true,
             dot_host: host,
             upstream_addresses: addresses,
+            country: Some(country),
         }
     } else {
         let mut saved = journal
@@ -636,6 +724,7 @@ fn enable(hostname: Option<&str>) -> io::Result<()> {
         saved
     };
     config.validate().map_err(error)?;
+    journal.archive_regional_profile(&config).map_err(error)?;
     journal.write_controller_config(&config).map_err(error)?;
     let manager = service_manager(false)?;
     let service = manager
@@ -662,6 +751,7 @@ fn disable() -> io::Result<()> {
             enabled: false,
             dot_host: "recovery.invalid".to_owned(),
             upstream_addresses: Vec::new(),
+            country: None,
         },
         None => {
             if physical_adapter_still_uses_local_dns()? {

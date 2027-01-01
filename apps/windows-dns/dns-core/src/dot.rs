@@ -3,17 +3,17 @@
 //! Uses the platform TLS trust store; certificate and hostname verification
 //! remain enabled. No plaintext DNS fallback is performed by this probe.
 
-use super::{parse_reply, query_packet, EndpointProbe, NEXT_DNS_ID};
+use super::{decode_dns_name, parse_reply, query_packet, EndpointProbe, NEXT_DNS_ID};
 use native_tls::TlsConnector;
 use serde::Serialize;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub(crate) const DOT_PORT: u16 = 853;
-pub(crate) const IO_TIMEOUT: Duration = Duration::from_millis(2500);
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_millis(3500);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
 const MAX_IP_ADDRESSES: usize = 5;
 // DoT uses a 16-bit length prefix; preserve full legitimate DNS/TCP frames.
 pub(crate) const MAX_DNS_FRAME: usize = u16::MAX as usize;
@@ -86,7 +86,7 @@ pub(crate) fn candidate_addresses(addresses: impl Iterator<Item = SocketAddr>) -
 /// localhost. The returned socket addresses are persisted so the service can
 /// restart after reboot without depending on the DNS resolver it replaces.
 pub fn resolve_dot_addresses(hostname: &str) -> Result<Vec<SocketAddr>, String> {
-    let host = checked_hostname(hostname)?;
+    let host = normalize_dns_input(hostname)?;
     let addresses = (host.as_str(), DOT_PORT)
         .to_socket_addrs()
         .map_err(|_| "Не удалось разрешить имя персонального DoT-сервера".to_owned())?;
@@ -134,6 +134,75 @@ pub struct DotProbeReport {
     pub elapsed_ms: u64,
     /// True only if both DNS queries were validated through authenticated TLS.
     pub complete: bool,
+}
+
+/// Normalize a user-supplied DNS link or hostname into a canonical ASCII DoT
+/// hostname. Accepts bare hostnames as well as `tls://`, `dot://`, `https://`,
+/// `http://`, and `dns://` links with optional paths/queries/fragments and
+/// `:853` (or `:443` with `https://`). Rejects IP literals, local names,
+/// userinfo, other schemes, and non-standard ports.
+pub fn normalize_dns_input(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Введите ссылку или адрес DNS-сервера".into());
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("Ссылка DNS не должна содержать пробелы или управляющие символы".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, rest) = if lower.starts_with("tls://") {
+        (false, &trimmed["tls://".len()..])
+    } else if lower.starts_with("dot://") {
+        (false, &trimmed["dot://".len()..])
+    } else if lower.starts_with("https://") {
+        (true, &trimmed["https://".len()..])
+    } else if lower.starts_with("http://") {
+        (false, &trimmed["http://".len()..])
+    } else if lower.starts_with("dns://") {
+        (false, &trimmed["dns://".len()..])
+    } else if lower.contains("://") {
+        return Err(
+            "Поддерживаются только адреса dns://, tls://, dot://, https:// или домен".into(),
+        );
+    } else {
+        (false, trimmed)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("В ссылке DNS не указано доменное имя".into());
+    }
+    if authority.contains('@') {
+        return Err("Ссылка DNS не должна содержать логин или пароль".into());
+    }
+    let host_part = if authority.contains('[') || authority.contains(']') {
+        return Err("Укажите доменное имя сервера, без IPv6-адреса".into());
+    } else if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || port.contains(':') {
+            return Err(
+                "Поддерживается DNS-over-TLS (порт 853). Укажите домен без нестандартного порта"
+                    .into(),
+            );
+        }
+        let port_num: u16 = port.parse().map_err(|_| {
+            "Поддерживается DNS-over-TLS (порт 853). Укажите домен без нестандартного порта"
+                .to_owned()
+        })?;
+        let allowed_port = port_num == DOT_PORT || (is_https && port_num == 443);
+        if !allowed_port {
+            return Err(
+                "Поддерживается DNS-over-TLS (порт 853). Укажите домен без нестандартного порта"
+                    .into(),
+            );
+        }
+        h
+    } else {
+        authority
+    };
+    let host = host_part.trim_end_matches('.');
+    checked_hostname(host)
 }
 
 pub(crate) fn checked_hostname(input: &str) -> Result<String, String> {
@@ -196,12 +265,172 @@ fn exchange<S: DnsIo>(stream: &mut S, id: u16, kind: u16) -> Result<EndpointProb
 /// Verifies the certificate chain AND authentication hostname using native-tls.
 /// TCP 853 is fixed, and no fallback to cleartext DNS is allowed.
 pub fn probe_dot_strict(input: &str) -> Result<DotProbeReport, String> {
-    let host = checked_hostname(input)?;
+    let host = normalize_dns_input(input)?;
     // Diagnostic for a NEW hostname. Bootstrap resolution uses the OS.
     let addresses = (host.as_str(), DOT_PORT)
         .to_socket_addrs()
         .map_err(|_| "Windows не смогла определить IP-адрес DoT-сервера".to_owned())?;
     probe_dot_using_addresses(&host, addresses)
+}
+
+fn build_a_query(id: u16, encoded_qname: &[u8]) -> Vec<u8> {
+    let mut request = vec![
+        (id >> 8) as u8,
+        (id & 0xff) as u8,
+        0x01,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ];
+    request.extend_from_slice(encoded_qname);
+    request.extend_from_slice(&1u16.to_be_bytes()); // QTYPE = A
+    request.extend_from_slice(&1u16.to_be_bytes()); // QCLASS = IN
+    request
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || is_cgnat)
+}
+
+fn parse_first_public_a_record(
+    packet: &[u8],
+    expected_id: u16,
+    expected_qname: &[u8],
+) -> Option<Ipv4Addr> {
+    if packet.len() < 12 {
+        return None;
+    }
+    if u16::from_be_bytes([packet[0], packet[1]]) != expected_id {
+        return None;
+    }
+    if packet[2] & 0x80 == 0 || packet[2] & 0x78 != 0 {
+        return None;
+    }
+    if packet[3] & 0x0f != 0 {
+        return None;
+    }
+    if u16::from_be_bytes([packet[4], packet[5]]) != 1 {
+        return None;
+    }
+    let answer_count = u16::from_be_bytes([packet[6], packet[7]]);
+    if answer_count == 0 {
+        return None;
+    }
+    let question_end = 12 + expected_qname.len() + 4;
+    if packet.len() < question_end
+        || !packet[12..12 + expected_qname.len()].eq_ignore_ascii_case(expected_qname)
+    {
+        return None;
+    }
+    let qtype = u16::from_be_bytes([
+        packet[12 + expected_qname.len()],
+        packet[13 + expected_qname.len()],
+    ]);
+    let qclass = u16::from_be_bytes([
+        packet[14 + expected_qname.len()],
+        packet[15 + expected_qname.len()],
+    ]);
+    if qtype != 1 || qclass != 1 {
+        return None;
+    }
+    let mut cursor = question_end;
+    for _ in 0..answer_count {
+        let (_owner, next) = decode_dns_name(packet, cursor)?;
+        cursor = next;
+        if packet.len() < cursor + 10 {
+            return None;
+        }
+        let rr_type = u16::from_be_bytes([packet[cursor], packet[cursor + 1]]);
+        let rr_class = u16::from_be_bytes([packet[cursor + 2], packet[cursor + 3]]);
+        let rdlen = u16::from_be_bytes([packet[cursor + 8], packet[cursor + 9]]) as usize;
+        cursor += 10;
+        let data_end = cursor.checked_add(rdlen)?;
+        if data_end > packet.len() {
+            return None;
+        }
+        if rr_type == 1 && rr_class == 1 && rdlen == 4 {
+            let ip = Ipv4Addr::new(
+                packet[cursor],
+                packet[cursor + 1],
+                packet[cursor + 2],
+                packet[cursor + 3],
+            );
+            if is_public_ipv4(ip) {
+                return Some(ip);
+            }
+        }
+        cursor = data_end;
+    }
+    None
+}
+
+fn exchange_egress_ipv4<S: DnsIo>(
+    stream: &mut S,
+    id: u16,
+    encoded_qname: &[u8],
+) -> Option<Ipv4Addr> {
+    let query = build_a_query(id, encoded_qname);
+    let size = u16::try_from(query.len()).ok()?;
+    stream
+        .write_all(&size.to_be_bytes())
+        .and_then(|_| stream.write_all(&query))
+        .and_then(|_| stream.flush())
+        .ok()?;
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut header = [0u8; 2];
+    read_exact_until(stream, &mut header, deadline).ok()?;
+    let length = u16::from_be_bytes(header) as usize;
+    if !(12..=MAX_DNS_FRAME).contains(&length) {
+        return None;
+    }
+    let mut packet = vec![0u8; length];
+    read_exact_until(stream, &mut packet, deadline).ok()?;
+    parse_first_public_a_record(&packet, id, encoded_qname)
+}
+
+/// Probe the authenticated DoT resolver's real egress IP via `whoami.akamai.net`
+/// (with `myip.opendns.com` fallback). Returns `None` if probing fails.
+pub fn probe_dot_egress_ip(host: &str, addresses: &[SocketAddr]) -> Option<IpAddr> {
+    let canonical = checked_hostname(host).ok()?;
+    if addresses.is_empty()
+        || addresses.len() > MAX_IP_ADDRESSES
+        || addresses.iter().any(|addr| {
+            addr.port() != DOT_PORT
+                || addr.ip().is_loopback()
+                || addr.ip().is_unspecified()
+                || addr.ip().is_multicast()
+        })
+    {
+        return None;
+    }
+    let connector = TlsConnector::builder()
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .build()
+        .ok()?;
+    let mut tls = connect_authenticated(&canonical, addresses.iter().copied(), &connector).ok()?;
+    const WHOAMI_AKAMAI: &[u8] = b"\x06whoami\x06akamai\x03net\x00";
+    const MYIP_OPENDNS: &[u8] = b"\x04myip\x07opendns\x03com\x00";
+    for qname in [WHOAMI_AKAMAI, MYIP_OPENDNS] {
+        let id = NEXT_DNS_ID.fetch_add(1, Ordering::Relaxed);
+        if let Some(ip) = exchange_egress_ipv4(&mut tls, id, qname) {
+            return Some(IpAddr::V4(ip));
+        }
+    }
+    None
 }
 
 /// Checks an already saved DoT profile without asking Windows to resolve its
@@ -351,6 +580,51 @@ mod tests {
     }
 
     #[test]
+    fn normalize_dns_input_accepts_links_and_rejects_invalid() {
+        assert_eq!(
+            normalize_dns_input("abc.dns.mnebyvpn.site").unwrap(),
+            "abc.dns.mnebyvpn.site"
+        );
+        assert_eq!(
+            normalize_dns_input("tls://dns.adguard-dns.com:853").unwrap(),
+            "dns.adguard-dns.com"
+        );
+        assert_eq!(
+            normalize_dns_input("https://dns.google/dns-query").unwrap(),
+            "dns.google"
+        );
+        assert_eq!(
+            normalize_dns_input("https://dns.quad9.net:443/dns-query").unwrap(),
+            "dns.quad9.net"
+        );
+        assert_eq!(
+            normalize_dns_input("dot://one.one.one.one.").unwrap(),
+            "one.one.one.one"
+        );
+        assert_eq!(
+            normalize_dns_input("  DNS.NextDNS.io  ").unwrap(),
+            "dns.nextdns.io"
+        );
+        for bad in [
+            "",
+            "ftp://dns.example.com",
+            "dns.example.com:9999",
+            "tls://dns.example.com:443",
+            "https://user:pass@dns.example.com/dns-query",
+            "1.1.1.1",
+            "https://[::1]/dns-query",
+            "localhost",
+            "dns.example.com\nInjected",
+            "dns example.com",
+        ] {
+            assert!(
+                normalize_dns_input(bad).is_err(),
+                "Should reject DNS input: {bad}"
+            );
+        }
+    }
+
+    #[test]
     fn dot_message_framing_validates_a_and_aaaa() {
         for kind in [1, 28] {
             let mut tls = FakeTls {
@@ -406,5 +680,72 @@ mod tests {
             sent: vec![],
         };
         assert!(exchange(&mut tls, 4, 1).is_err());
+    }
+
+    #[test]
+    fn egress_a_parser_extracts_public_ipv4_skips_cname_and_rejects_private() {
+        const QNAME: &[u8] = b"\x06whoami\x06akamai\x03net\x00";
+        let make_reply = |id: u16, rcode: u8, cname: bool, ip: [u8; 4]| {
+            let mut pkt = build_a_query(id, QNAME);
+            pkt[2] = 0x81;
+            pkt[3] = 0x80 | (rcode & 0x0f);
+            pkt[7] = if cname { 2 } else { 1 };
+            if cname {
+                pkt.extend_from_slice(&[0xc0, 0x0c]);
+                pkt.extend_from_slice(&5u16.to_be_bytes()); // CNAME
+                pkt.extend_from_slice(&1u16.to_be_bytes());
+                pkt.extend_from_slice(&60u32.to_be_bytes());
+                let target = b"\x04edge\x03net\x00";
+                pkt.extend_from_slice(&(target.len() as u16).to_be_bytes());
+                pkt.extend_from_slice(target);
+            }
+            pkt.extend_from_slice(&[0xc0, 0x0c]);
+            pkt.extend_from_slice(&1u16.to_be_bytes()); // A
+            pkt.extend_from_slice(&1u16.to_be_bytes());
+            pkt.extend_from_slice(&60u32.to_be_bytes());
+            pkt.extend_from_slice(&4u16.to_be_bytes());
+            pkt.extend_from_slice(&ip);
+            pkt
+        };
+        assert_eq!(
+            parse_first_public_a_record(
+                &make_reply(0x42, 0, false, [74, 63, 24, 200]),
+                0x42,
+                QNAME
+            ),
+            Some(Ipv4Addr::new(74, 63, 24, 200))
+        );
+        assert_eq!(
+            parse_first_public_a_record(
+                &make_reply(0x43, 0, true, [89, 125, 90, 101]),
+                0x43,
+                QNAME
+            ),
+            Some(Ipv4Addr::new(89, 125, 90, 101))
+        );
+        assert_eq!(
+            parse_first_public_a_record(&make_reply(0x44, 0, false, [10, 0, 0, 1]), 0x44, QNAME),
+            None
+        );
+        assert_eq!(
+            parse_first_public_a_record(&make_reply(0x45, 0, false, [127, 0, 0, 1]), 0x45, QNAME),
+            None
+        );
+        assert_eq!(
+            parse_first_public_a_record(
+                &make_reply(0x46, 0, false, [74, 63, 24, 200]),
+                0x99,
+                QNAME
+            ),
+            None
+        );
+        assert_eq!(
+            parse_first_public_a_record(
+                &make_reply(0x47, 3, false, [74, 63, 24, 200]),
+                0x47,
+                QNAME
+            ),
+            None
+        );
     }
 }

@@ -18,12 +18,14 @@ fn main() -> Result<(), String> {
         enabled: false,
         dot_host: "abcdefghijkl.dns.mnebyvpn.site".into(),
         upstream_addresses: vec!["192.0.2.1:853".parse().unwrap()],
+        country: Some("de".into()),
     };
     let finland = ControllerConfig {
         version: 1,
         enabled: false,
         dot_host: "mnopqrstuvwx.fi.mnebyvpn.site".into(),
         upstream_addresses: vec!["192.0.2.2:853".parse().unwrap()],
+        country: Some("fi".into()),
     };
     journal.write_controller_config(&germany)?;
     journal.archive_regional_profile(&finland)?;

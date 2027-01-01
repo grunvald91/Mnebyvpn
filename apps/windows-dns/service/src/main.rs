@@ -2,14 +2,17 @@
 //! Owns the authenticated DoT loopback listener, per-interface IPv4/IPv6 DNS
 //! configuration, and crash-safe recovery journal. No plaintext fallback.
 
-use mnebydns_core::{now_ms, probe_loopback, DnsProbeReport, LoopbackDnsServer, ServiceReport};
+use mnebydns_core::{
+    now_ms, probe_loopback, DnsProbeReport, EndpointProbe, LoopbackDnsServer, ServiceReport,
+};
 use mnebydns_ipc::{
     send_control, serve_local_control, serve_local_recovery, serve_local_status, ControlRequest,
 };
 use mnebydns_journal::{ControllerConfig, ProtectedJournal, SystemDnsJournal};
 use mnebydns_network::{
-    apply_adapter_loopback_dns, capture_adapter_dns, list_adapters, restore_adapter_dns,
-    verify_adapter_loopback_dns, verify_adapter_restored, AdapterDnsSnapshot, AdapterInfo,
+    apply_adapter_loopback_dns, capture_adapter_dns, flush_dns_cache, list_adapters,
+    restore_adapter_dns, verify_adapter_loopback_dns, verify_adapter_restored, AdapterDnsSnapshot,
+    AdapterInfo,
 };
 use std::collections::HashSet;
 use std::error::Error;
@@ -18,7 +21,7 @@ use std::fs;
 use std::io;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, RwLock,
+    Arc, Condvar, Mutex, RwLock,
 };
 use std::thread;
 use std::time::Duration;
@@ -35,6 +38,11 @@ const RECOVERY_SERVICE_NAME: &str = "MnebyDnsRecovery";
 const LOOPBACK_PORT: u16 = 53;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_UNHEALTHY_PROBES: u8 = 3;
+const HEALTHY_PROBE_TICKS: u8 = 4;
+const KILLSWITCH_RETRY_TICKS: u8 = 3;
+const MAX_APPLY_RETRIES_BEFORE_ERROR: u8 = 3;
+const MAX_SERVER_START_FAILURES: u8 = 3;
+const ADAPTER_VERIFY_SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 define_windows_service!(ffi_service_main, service_main);
 define_windows_service!(ffi_recovery_main, recovery_service_main);
@@ -68,15 +76,8 @@ fn publish(
         _ => "unreadable",
     };
     let saved_profile = journal.read_controller_config().ok().flatten();
-    let profile_region = saved_profile
-        .as_ref()
-        .and_then(ControllerConfig::region)
-        .map(str::to_owned);
-    let saved_regions = ["de", "fi"]
-        .into_iter()
-        .filter(|region| matches!(journal.read_regional_profile(region), Ok(Some(_))))
-        .map(str::to_owned)
-        .collect();
+    let profile_region = saved_profile.as_ref().and_then(ControllerConfig::region);
+    let saved_regions = journal.list_saved_regions().unwrap_or_default();
     let report = ServiceReport {
         schema_version: 1,
         updated_at_ms: now_ms(),
@@ -148,6 +149,7 @@ fn restore_all(system_journal: &mut SystemDnsJournal) -> Result<(), String> {
         errors.push("Остались не восстановленные DNS snapshots".into());
     }
     if errors.is_empty() {
+        flush_dns_cache();
         Ok(())
     } else {
         Err(errors.join("; "))
@@ -180,7 +182,7 @@ fn ensure_snapshots(
 fn apply_all(
     system_journal: &mut SystemDnsJournal,
     applied: &mut HashSet<String>,
-) -> Result<u32, String> {
+) -> Result<(u32, bool), String> {
     let adapters = list_adapters()?;
     let targets: Vec<_> = adapters
         .iter()
@@ -192,6 +194,7 @@ fn apply_all(
 
     let snapshots = ensure_snapshots(system_journal, &adapters)?;
     let mut applied_count = 0u32;
+    let mut any_changed = false;
     for adapter in targets {
         let guid = adapter.guid.to_ascii_lowercase();
         let saved = snapshots
@@ -206,6 +209,7 @@ fn apply_all(
             !already_applied
         };
         if needs_apply {
+            any_changed = true;
             if let Err(apply_error) = apply_adapter_loopback_dns(saved) {
                 let rollback = restore_adapter_dns(saved)
                     .and_then(|_| verify_adapter_restored(saved))
@@ -223,7 +227,12 @@ fn apply_all(
                 });
             }
             if adapter.operational {
-                if let Err(verify_error) = verify_adapter_loopback_dns(&guid) {
+                let verified = verify_adapter_loopback_dns(&guid).or_else(|_| {
+                    thread::sleep(ADAPTER_VERIFY_SETTLE_DELAY);
+                    apply_adapter_loopback_dns(saved)?;
+                    verify_adapter_loopback_dns(&guid)
+                });
+                if let Err(verify_error) = verified {
                     let rollback = restore_adapter_dns(saved)
                         .and_then(|_| verify_adapter_restored(saved))
                         .and_then(|_| system_journal.clear_verified(&guid));
@@ -244,8 +253,17 @@ fn apply_all(
         } else if adapter.operational {
             // Verify effective resolvers every poll to detect VPN/DHCP changes.
             if let Err(verify_error) = verify_adapter_loopback_dns(&guid) {
-                apply_adapter_loopback_dns(saved)?;
-                verify_adapter_loopback_dns(&guid).map_err(|retry_error| {
+                thread::sleep(ADAPTER_VERIFY_SETTLE_DELAY);
+                let retry = if verify_adapter_loopback_dns(&guid).is_ok() {
+                    Ok(())
+                } else {
+                    any_changed = true;
+                    apply_adapter_loopback_dns(saved).and_then(|_| {
+                        thread::sleep(ADAPTER_VERIFY_SETTLE_DELAY);
+                        verify_adapter_loopback_dns(&guid)
+                    })
+                };
+                retry.map_err(|retry_error| {
                     format!(
                         "DNS адаптера {} не проходит проверку: {}; повтор: {}",
                         adapter.name, verify_error, retry_error
@@ -255,7 +273,7 @@ fn apply_all(
         }
         applied_count += 1;
     }
-    Ok(applied_count)
+    Ok((applied_count, any_changed))
 }
 
 fn validate_server(host: &str, addresses: &[std::net::SocketAddr]) -> Result<(), String> {
@@ -330,15 +348,124 @@ fn persist_emergency_disable(
     Ok(())
 }
 
+fn wake_loop(signal: &(Mutex<bool>, Condvar)) {
+    let (lock, cvar) = signal;
+    if let Ok(mut pending) = lock.lock() {
+        *pending = true;
+        cvar.notify_all();
+    }
+}
+
+fn wait_for_poll_or_wake(signal: &(Mutex<bool>, Condvar), timeout: Duration) {
+    let (lock, cvar) = signal;
+    if let Ok(pending) = lock.lock() {
+        let result = cvar.wait_timeout_while(pending, timeout, |woken| !*woken);
+        if let Ok((mut woken, _)) = result {
+            *woken = false;
+        }
+    } else {
+        thread::sleep(timeout);
+    }
+}
+
+fn refresh_shared_profile(shared: &Arc<RwLock<ServiceReport>>, journal: &ProtectedJournal) {
+    let saved_profile = journal.read_controller_config().ok().flatten();
+    let profile_region = saved_profile.as_ref().and_then(ControllerConfig::region);
+    let saved_regions = journal.list_saved_regions().unwrap_or_default();
+    if let Ok(mut current) = shared.write() {
+        current.updated_at_ms = now_ms();
+        current.configured = saved_profile.is_some();
+        current.profile_region = profile_region;
+        current.saved_regions = saved_regions;
+    }
+}
+
+fn offline_probe_report(reason: &str) -> DnsProbeReport {
+    let endpoint = EndpointProbe {
+        ok: false,
+        latency_ms: None,
+        answer_count: 0,
+        error: Some(reason.to_owned()),
+    };
+    DnsProbeReport {
+        checked_at_ms: now_ms(),
+        ipv4: endpoint.clone(),
+        ipv6: endpoint,
+    }
+}
+
+fn should_run_loopback_probe(
+    state: &str,
+    server_verified: bool,
+    unhealthy_count: u8,
+    ticks_since_probe: u8,
+) -> bool {
+    if state == "active" && server_verified && unhealthy_count == 0 {
+        return ticks_since_probe >= HEALTHY_PROBE_TICKS;
+    }
+    if unhealthy_count >= MAX_UNHEALTHY_PROBES {
+        return ticks_since_probe >= KILLSWITCH_RETRY_TICKS;
+    }
+    true
+}
+
+fn killswitch_state_after_apply(server_verified: bool, has_applied: bool) -> &'static str {
+    if server_verified || has_applied {
+        "active"
+    } else {
+        "starting"
+    }
+}
+
+fn killswitch_error_for_failures(unhealthy_count: u8, server_verified: bool) -> Option<&'static str> {
+    if unhealthy_count >= MAX_UNHEALTHY_PROBES {
+        Some("Нет связи с DNS — интернет заблокирован. Нажмите «Выключить».")
+    } else if unhealthy_count >= 2 || !server_verified {
+        Some("Проверка связи с Smart DNS — трафик заблокирован без DoT…")
+    } else {
+        None
+    }
+}
+
 fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
     let journal = ProtectedJournal::open_service().map_err(io::Error::other)?;
     let mut system_journal = journal.system_dns_journal().map_err(io::Error::other)?;
+    // Migrate legacy single-profile configs and re-detect stale `.by` / `xx`
+    // profiles via real DoT egress IP GeoIP while DNS is stopped.
+    if let Ok(Some(mut cfg)) = journal.read_controller_config() {
+        let stale_by = cfg.country.as_deref() == Some("by")
+            && cfg
+                .dot_host
+                .to_ascii_lowercase()
+                .ends_with(".by.mnebyvpn.site");
+        let needs_detect = cfg.country.is_none()
+            || (!cfg.enabled && (cfg.country.as_deref() == Some("xx") || stale_by));
+        if needs_detect {
+            let detected = if cfg.enabled {
+                mnebydns_core::detect_country_from_host(&cfg.dot_host)
+                    .unwrap_or_else(|| "xx".to_owned())
+            } else {
+                mnebydns_core::detect_country(&cfg.dot_host, &cfg.upstream_addresses)
+            };
+            if cfg.country.as_deref() != Some(detected.as_str()) {
+                cfg.country = Some(detected.clone());
+                if cfg.validate().is_ok() {
+                    let _ = journal.archive_regional_profile(&cfg);
+                    let _ = journal.remove_duplicate_host_profiles(&cfg.dot_host, &detected);
+                    let _ = journal.write_controller_config(&cfg);
+                }
+            }
+        }
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Arc::clone(&stop);
+    let wake = Arc::new((Mutex::new(false), Condvar::new()));
+    let wake_on_stop = Arc::clone(&wake);
     let handler = move |control_event| match control_event {
         ServiceControl::Stop => {
             cancel.store(true, Ordering::Release);
+            wake_loop(&wake_on_stop);
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -368,6 +495,7 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
         None,
         probe_loopback(),
     )?;
+    let initial_probe = initial.probe.clone();
     let shared = Arc::new(RwLock::new(initial));
     let pipe_data = Arc::clone(&shared);
     thread::spawn(move || {
@@ -378,6 +506,8 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
     // A locally authenticated user may only toggle an already validated
     // and protected DoT profile. Initial installation/profile changes still
     // require elevated setup. No user-supplied paths or network parameters.
+    let control_shared = Arc::clone(&shared);
+    let control_wake = Arc::clone(&wake);
     thread::spawn(move || {
         if let Err(error) = serve_local_control(|request| {
             let journal = ProtectedJournal::open_service()?;
@@ -391,25 +521,42 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                 {
                     return Err("Сначала отключите Smart DNS перед сменой сервера".to_owned());
                 }
-                let host = host.trim().to_ascii_lowercase();
+                let host = mnebydns_core::normalize_dns_input(&host)?;
                 let addresses = mnebydns_core::resolve_dot_addresses(&host)?;
+                let country = mnebydns_core::detect_country(&host, &addresses);
                 let config = ControllerConfig {
                     version: 1,
                     enabled,
                     dot_host: host,
                     upstream_addresses: addresses,
+                    country: Some(country),
                 };
                 config.validate()?;
                 if let Some(previous) = journal.read_controller_config()? {
                     journal.archive_regional_profile(&previous)?;
                 }
                 journal.archive_regional_profile(&config)?;
+                if let Some(country) = config.country.as_deref() {
+                    let _ = journal.remove_duplicate_host_profiles(&config.dot_host, country);
+                }
                 journal.write_controller_config(&config)
             };
-            match request {
+            let should_refresh_profile = matches!(
+                request,
+                ControlRequest::ConfigureOnly(_)
+                    | ControlRequest::ConfigureAndEnable(_)
+                    | ControlRequest::SelectGermany
+                    | ControlRequest::SelectFinland
+                    | ControlRequest::SelectRegion(_)
+                    | ControlRequest::RemoveRegion(_)
+            );
+            let should_wake = !matches!(request, ControlRequest::ProbeSaved);
+            let result = match request {
                 ControlRequest::ConfigureAndEnable(host) => save_profile(host, true),
                 ControlRequest::ConfigureOnly(host) => save_profile(host, false),
-                ControlRequest::SelectGermany | ControlRequest::SelectFinland => {
+                ControlRequest::SelectGermany
+                | ControlRequest::SelectFinland
+                | ControlRequest::SelectRegion(_) => {
                     journal.ensure_safe_to_enable()?;
                     if journal
                         .read_controller_config()?
@@ -418,18 +565,30 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                     {
                         return Err("Сначала восстановите исходный DNS".to_owned());
                     }
-                    let region = if request == ControlRequest::SelectGermany {
-                        "de"
-                    } else {
-                        "fi"
+                    let region = match request {
+                        ControlRequest::SelectGermany => "de".to_owned(),
+                        ControlRequest::SelectFinland => "fi".to_owned(),
+                        ControlRequest::SelectRegion(code) => code,
+                        _ => unreachable!(),
                     };
                     let selected = journal
-                        .read_regional_profile(region)?
+                        .read_regional_profile(&region)?
                         .ok_or_else(|| "Нет сохранённого DNS выбранной страны".to_owned())?;
                     if let Some(previous) = journal.read_controller_config()? {
                         journal.archive_regional_profile(&previous)?;
                     }
                     journal.write_controller_config(&selected)
+                }
+                ControlRequest::RemoveRegion(region) => {
+                    journal.ensure_safe_to_enable()?;
+                    if journal
+                        .read_controller_config()?
+                        .is_some_and(|config| config.enabled)
+                        || !matches!(active_localhost_resolver_present(), Ok(false))
+                    {
+                        return Err("Сначала восстановите исходный DNS".to_owned());
+                    }
+                    journal.delete_regional_profile(&region)
                 }
                 ControlRequest::ProbeSaved => {
                     // Read-only, with pinned IPs so Windows DNS is never used
@@ -470,7 +629,16 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                     config.enabled = false;
                     journal.write_controller_config(&config)
                 }
+            };
+            if result.is_ok() {
+                if should_refresh_profile {
+                    refresh_shared_profile(&control_shared, &journal);
+                }
+                if should_wake {
+                    wake_loop(&control_wake);
+                }
             }
+            result
         }) {
             eprintln!("Authenticated control pipe stopped: {error}");
         }
@@ -483,11 +651,17 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut state = "disabled".to_owned();
     let mut last_error: Option<String> = None;
     let mut adapter_count = 0u32;
-    // A broken controller config or repeatedly failing DoT must trigger
+    // A broken controller config or persistent port 53 conflict triggers
     // restoration instead of terminating the service with localhost still
-    // configured as the system resolver.
+    // configured as the system resolver. Once enabled and listening, DoT
+    // outages fail closed (Kill-Switch): OS DNS stays pinned to loopback so
+    // traffic never leaks to ISP DNS until DoT recovers or the user disables.
     let mut emergency_reason: Option<String> = None;
     let mut unhealthy_dns_probes = 0u8;
+    let mut apply_failure_streak = 0u8;
+    let mut server_start_failures = 0u8;
+    let mut ticks_since_probe = HEALTHY_PROBE_TICKS;
+    let mut last_probe = initial_probe;
     // Allows an explicit re-enable only after the emergency rollback has
     // finished and a durable disabled intent has been observed by the service.
     let mut safe_disabled_seen = false;
@@ -511,6 +685,7 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
             emergency_reason = None;
             safe_disabled_seen = false;
             last_error = None;
+            server_start_failures = 0;
         }
         let mut should_enable =
             emergency_reason.is_none() && config.as_ref().is_some_and(|value| value.enabled);
@@ -549,6 +724,7 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                 server.take();
                 server_verified = false;
                 unhealthy_dns_probes = 0;
+                ticks_since_probe = HEALTHY_PROBE_TICKS;
                 match LoopbackDnsServer::start_pinned(
                     &config.dot_host,
                     config.upstream_addresses.clone(),
@@ -557,51 +733,81 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                     Ok(started) => {
                         server = Some(started);
                         server_config = Some(config.clone());
+                        server_start_failures = 0;
                     }
                     Err(error) => {
-                        emergency_reason = Some(error.clone());
-                        if let Err(write_error) = persist_emergency_disable(&journal, &config) {
-                            emergency_reason = Some(format!(
-                                "{error}; ошибка записи аварийного выключения: {write_error}"
-                            ));
+                        server_start_failures = server_start_failures.saturating_add(1);
+                        if server_start_failures < MAX_SERVER_START_FAILURES {
+                            state = "starting".to_owned();
+                            last_error = Some(error);
+                        } else {
+                            emergency_reason = Some(error.clone());
+                            if let Err(write_error) = persist_emergency_disable(&journal, &config)
+                            {
+                                emergency_reason = Some(format!(
+                                    "{error}; ошибка записи аварийного выключения: {write_error}"
+                                ));
+                            }
+                            state = "error".to_owned();
+                            last_error = emergency_reason.clone();
                         }
-                        state = "error".to_owned();
-                        last_error = emergency_reason.clone();
                     }
                 }
             }
 
-            if emergency_reason.is_none() {
+            if emergency_reason.is_none() && server.is_some() {
                 if !network_available {
-                    state = "error".to_owned();
-                    last_error = Some("Ожидание активной сети".to_owned());
-                    adapter_count = 0;
-                    server_verified = false;
-                } else if !server_verified {
-                    // The health probe below must confirm authenticated DoT
-                    // before any new adapter is changed. A single timeout
-                    // during network startup is not an emergency.
-                    state = "starting".to_owned();
-                    last_error = None;
+                    // Fail-closed Kill-Switch: keep adapters pinned and the
+                    // loopback listener alive while waiting for the network.
+                    state = if !applied.is_empty() || system_journal.has_pending().unwrap_or(false)
+                    {
+                        "active".to_owned()
+                    } else {
+                        "starting".to_owned()
+                    };
+                    last_error = Some(
+                        "Нет активной сети — трафик заблокирован (Kill-Switch). Нажмите «Выключить» для сброса."
+                            .to_owned(),
+                    );
                 } else {
+                    // Always enforce loopback DNS while enabled — even before
+                    // DoT verification succeeds and during DoT outages — so
+                    // ISP DNS can never leak.
                     match apply_all(&mut system_journal, &mut applied) {
-                        Ok(count) => {
+                        Ok((count, changed)) => {
                             adapter_count = count;
-                            state = "active".to_owned();
-                            last_error = None;
+                            apply_failure_streak = 0;
+                            if changed {
+                                flush_dns_cache();
+                            }
+                            state =
+                                killswitch_state_after_apply(server_verified, !applied.is_empty())
+                                    .to_owned();
+                            if server_verified && unhealthy_dns_probes == 0 {
+                                last_error = None;
+                            }
                         }
                         Err(error) => {
-                            state = "error".to_owned();
+                            apply_failure_streak = apply_failure_streak.saturating_add(1);
+                            state = if apply_failure_streak >= MAX_APPLY_RETRIES_BEFORE_ERROR {
+                                "error".to_owned()
+                            } else if !applied.is_empty() {
+                                "active".to_owned()
+                            } else {
+                                "starting".to_owned()
+                            };
                             last_error = Some(error);
-                            // Keep the listener and backup alive while retrying
-                            // newly appearing or reconfigured adapters.
+                            // Keep the listener and existing locked adapters
+                            // alive while retrying newly appearing adapters.
                         }
                     }
                 }
             }
         } else {
+            apply_failure_streak = 0;
+            server_start_failures = 0;
+            ticks_since_probe = HEALTHY_PROBE_TICKS;
             if system_journal.has_pending().unwrap_or(true) {
-                state = "restoring".to_owned();
                 match restore_all(&mut system_journal) {
                     Ok(()) => {
                         server.take();
@@ -628,15 +834,22 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
                 server_config = None;
                 applied.clear();
                 adapter_count = 0;
+                let external_localhost = matches!(active_localhost_resolver_present(), Ok(true));
                 state = if emergency_reason.is_some()
                     || !matches!(journal.check_recovery_pending(), Ok(false))
-                    || !matches!(active_localhost_resolver_present(), Ok(false))
+                    || external_localhost
                 {
                     "error".to_owned()
                 } else {
                     "disabled".to_owned()
                 };
-                last_error = emergency_reason.clone();
+                last_error = if emergency_reason.is_some() {
+                    emergency_reason.clone()
+                } else if external_localhost {
+                    Some("Адаптер уже использует 127.0.0.1/::1 (возможно, запущен другой DNS-клиент). Отключите его перед включением.".to_owned())
+                } else {
+                    None
+                };
             }
             // Only an observed disabled intent with *completed* restoration
             // arms the service for the next explicit enable. In particular,
@@ -654,48 +867,70 @@ fn run_service() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
         }
 
-        let probe = probe_loopback();
-        // Evaluate health before publishing state, independently of status storage.
-        if should_enable && emergency_reason.is_none() && server.is_some() {
-            let healthy = probe.ipv4.ok && probe.ipv6.ok;
-            unhealthy_dns_probes =
-                next_probe_failure_count(unhealthy_dns_probes, network_available, healthy);
-            server_verified = network_available && healthy;
-            if network_available && !healthy {
-                state = "error".to_owned();
-                last_error = Some("DoT временно не отвечает".to_owned());
-            }
-            if unhealthy_dns_probes >= MAX_UNHEALTHY_PROBES {
-                emergency_reason = Some(
-                    "Три последовательные проверки DoT не прошли: восстановление исходного DNS"
-                        .into(),
-                );
-                if let Some(active) = server_config.as_ref() {
-                    if let Err(error) = persist_emergency_disable(&journal, active) {
-                        emergency_reason = Some(format!(
-                            "Ошибка записи аварийного выключения: {error}; требуется восстановление"
-                        ));
+        let probe_to_publish = if should_enable && emergency_reason.is_none() && server.is_some() {
+            let run_probe = should_run_loopback_probe(
+                &state,
+                server_verified,
+                unhealthy_dns_probes,
+                ticks_since_probe,
+            );
+            if run_probe {
+                let was_unhealthy = !server_verified || unhealthy_dns_probes > 0;
+                last_probe = probe_loopback();
+                ticks_since_probe = 0;
+                let healthy = last_probe.ipv4.ok && last_probe.ipv6.ok;
+                unhealthy_dns_probes =
+                    next_probe_failure_count(unhealthy_dns_probes, network_available, healthy);
+                if !network_available {
+                    server_verified = false;
+                } else if healthy {
+                    server_verified = true;
+                    if !applied.is_empty() {
+                        state = "active".to_owned();
+                    }
+                    last_error = None;
+                    if was_unhealthy {
+                        // Drop cached SERVFAIL answers so apps recover instantly.
+                        flush_dns_cache();
+                    }
+                } else {
+                    // Strict fail-closed Kill-Switch: NEVER restore ISP DNS,
+                    // NEVER stop the loopback listener, and NEVER clear enabled.
+                    if unhealthy_dns_probes >= MAX_UNHEALTHY_PROBES {
+                        server_verified = false;
+                    }
+                    if state != "error" {
+                        state = killswitch_state_after_apply(server_verified, !applied.is_empty())
+                            .to_owned();
+                        if let Some(msg) =
+                            killswitch_error_for_failures(unhealthy_dns_probes, server_verified)
+                        {
+                            last_error = Some(msg.to_owned());
+                        }
                     }
                 }
-                last_error = emergency_reason.clone();
+            } else {
+                ticks_since_probe = ticks_since_probe.saturating_add(1);
             }
+            last_probe.clone()
         } else {
             unhealthy_dns_probes = 0;
             server_verified = false;
-        }
+            offline_probe_report("Локальный DNS остановлен")
+        };
         if let Ok(report) = publish(
             &journal,
             &system_journal,
             &state,
             adapter_count,
             last_error.as_deref(),
-            probe,
+            probe_to_publish,
         ) {
             if let Ok(mut current) = shared.write() {
                 *current = report;
             }
         }
-        thread::sleep(POLL_INTERVAL);
+        wait_for_poll_or_wake(&wake, POLL_INTERVAL);
     }
 
     // A normal service stop restores the user's original DNS before the
@@ -794,10 +1029,14 @@ fn recover_dns_without_uac() -> Result<(), String> {
     }
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| e.to_string())?;
-    if let Ok(service) = manager.open_service(
-        SERVICE_NAME,
-        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
-    ) {
+    let mut stopped_primary = false;
+    let primary_service = manager
+        .open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START,
+        )
+        .ok();
+    if let Some(service) = primary_service.as_ref() {
         if service
             .query_status()
             .map_err(|e| e.to_string())?
@@ -821,6 +1060,7 @@ fn recover_dns_without_uac() -> Result<(), String> {
             service
                 .stop()
                 .map_err(|e| format!("Cannot safely stop main DNS service: {e}"))?;
+            stopped_primary = true;
             let started = std::time::Instant::now();
             while started.elapsed() < Duration::from_secs(25) {
                 if service
@@ -868,6 +1108,11 @@ fn recover_dns_without_uac() -> Result<(), String> {
         );
     }
     if failures.is_empty() {
+        if stopped_primary {
+            if let Some(service) = primary_service.as_ref() {
+                let _ = service.start::<&str>(&[]);
+            }
+        }
         Ok(())
     } else {
         Err(failures.join("; "))
@@ -950,6 +1195,7 @@ mod recovery_rearm_tests {
             enabled: true,
             dot_host: "dns.example.net".into(),
             upstream_addresses: vec!["192.0.2.1:853".parse().unwrap()],
+            country: None,
         };
         assert_eq!(
             initial_dns_state(Ok(Some(config.clone())), Ok(true)),
@@ -972,5 +1218,64 @@ mod recovery_rearm_tests {
         assert!(!may_rearm_after_recovery(true, true, false, true, true));
         assert!(!may_rearm_after_recovery(false, true, true, true, true));
         assert!(may_rearm_after_recovery(true, true, true, true, true));
+    }
+
+    #[test]
+    fn killswitch_keeps_active_state_and_reports_block_without_restore() {
+        use super::{
+            killswitch_error_for_failures, killswitch_state_after_apply, MAX_UNHEALTHY_PROBES,
+        };
+        assert_eq!(killswitch_state_after_apply(false, false), "starting");
+        assert_eq!(killswitch_state_after_apply(false, true), "active");
+        assert_eq!(killswitch_state_after_apply(true, false), "active");
+        assert_eq!(killswitch_state_after_apply(true, true), "active");
+        // Single transient blip while previously verified keeps UI quiet.
+        assert_eq!(killswitch_error_for_failures(1, true), None);
+        // Unverified or 2nd consecutive failure surfaces fail-closed notice.
+        assert!(killswitch_error_for_failures(1, false)
+            .unwrap()
+            .contains("заблокирован"));
+        assert!(killswitch_error_for_failures(2, true)
+            .unwrap()
+            .contains("заблокирован"));
+        // Sustained outage clearly tells the user to click disable for normal internet.
+        let outage = killswitch_error_for_failures(MAX_UNHEALTHY_PROBES, false).unwrap();
+        assert!(outage.contains("интернет заблокирован"));
+        assert!(outage.contains("Выключить"));
+    }
+
+    #[test]
+    fn healthy_and_killswitch_probe_cadence_behaves_as_expected() {
+        use super::{
+            should_run_loopback_probe, HEALTHY_PROBE_TICKS, KILLSWITCH_RETRY_TICKS,
+            MAX_UNHEALTHY_PROBES,
+        };
+        assert!(!should_run_loopback_probe("active", true, 0, 0));
+        assert!(!should_run_loopback_probe(
+            "active",
+            true,
+            0,
+            HEALTHY_PROBE_TICKS - 1
+        ));
+        assert!(should_run_loopback_probe(
+            "active",
+            true,
+            0,
+            HEALTHY_PROBE_TICKS
+        ));
+        assert!(should_run_loopback_probe("starting", false, 0, 0));
+        assert!(should_run_loopback_probe("active", true, 1, 0));
+        assert!(!should_run_loopback_probe(
+            "active",
+            false,
+            MAX_UNHEALTHY_PROBES,
+            KILLSWITCH_RETRY_TICKS - 1
+        ));
+        assert!(should_run_loopback_probe(
+            "active",
+            false,
+            MAX_UNHEALTHY_PROBES,
+            KILLSWITCH_RETRY_TICKS
+        ));
     }
 }

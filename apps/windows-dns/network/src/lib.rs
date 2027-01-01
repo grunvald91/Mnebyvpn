@@ -14,9 +14,9 @@ use std::ptr::null;
 use std::slice;
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceLuidToGuid, GetAdaptersAddresses, GAA_FLAG_INCLUDE_ALL_INTERFACES,
-    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
-    IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DNS_SERVER_ADDRESS_XP,
+    ConvertInterfaceLuidToGuid, GetAdaptersAddresses, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
+    IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    IP_ADAPTER_DNS_SERVER_ADDRESS_XP,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKET_ADDRESS};
 
@@ -70,6 +70,22 @@ fn known_pseudo_interface(name: &str, description: &str) -> bool {
         "light weight filter",
         "kernel debug",
         "отладчик ядра",
+        "wan miniport",
+        "filter driver",
+        "wi-fi direct",
+        "virtual adapter",
+        "virtualbox",
+        "vmware",
+        "hyper-v",
+        "vethernet",
+        "bluetooth",
+        "personal area network",
+        "wintun",
+        "wireguard",
+        "tap-windows",
+        "tailscale",
+        "zerotier",
+        "npcap",
     ]
     .iter()
     .any(|marker| identity.contains(marker))
@@ -166,7 +182,7 @@ pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
         let status = unsafe {
             GetAdaptersAddresses(
                 0, // AF_UNSPEC: IPv4 and IPv6.
-                GAA_FLAG_INCLUDE_ALL_INTERFACES,
+                0, // Skip non-IP NDIS filter drivers and WAN miniports without TCP/IP DNS keys.
                 null::<c_void>(),
                 buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
                 &mut actual_bytes,
@@ -194,12 +210,14 @@ pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
                     let (kind, is_tunnel, likely_physical_type) = adapter_kind(adapter.IfType);
                     let (dns_ipv4, dns_ipv6) = collect_dns_servers(adapter.FirstDnsServerAddress)?;
                     let operational = adapter.OperStatus == 1; // IfOperStatusUp.
+                    let ipv4_enabled = adapter.Anonymous1.Anonymous.IfIndex != 0;
                     let ipv6_enabled = adapter.Ipv6IfIndex != 0;
                     let is_loopback = adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
                     let name = read_wide_string(adapter.FriendlyName);
                     let description = read_wide_string(adapter.Description);
                     let pseudo_interface = known_pseudo_interface(&name, &description);
                     let likely_physical = operational
+                        && ipv4_enabled
                         && likely_physical_type
                         && !is_tunnel
                         && !is_loopback
@@ -395,12 +413,11 @@ fn read_dns_ipv4(guid: GUID) -> Result<FamilyDnsConfig, String> {
     let (raw_static, raw_profile) = strings?;
     let static_servers = parse_servers(&raw_static)?;
     let profile_servers = parse_servers(&raw_profile)?;
-    let origin_evidence =
-        if flags & DNS_SETTING_NAMESERVER as u64 != 0 && !static_servers.is_empty() {
-            "Статическая конфигурация обнаружена (IPv4), но откат ещё не разрешён"
-        } else {
-            "Источник DNS не подтверждён; DHCP нельзя определять по пустому полю"
-        };
+    let origin_evidence = if !static_servers.is_empty() {
+        "Статическая конфигурация обнаружена (IPv4), но откат ещё не разрешён"
+    } else {
+        "Источник DNS не подтверждён; DHCP нельзя определять по пустому полю"
+    };
     let interpretation = interpret_family(&static_servers, &profile_servers);
     Ok(FamilyDnsConfig {
         static_servers,
@@ -446,9 +463,7 @@ pub fn preflight_adapter(guid: &str) -> Result<AdapterPreflight, String> {
         recovery_blockers
             .push("Обнаружен профильный DNS, необходим отдельный план восстановления".to_owned());
     }
-    if ipv4.as_ref().is_some_and(|v| {
-        v.static_servers.is_empty() || v.flags & DNS_SETTING_NAMESERVER as u64 == 0
-    }) {
+    if ipv4.as_ref().is_some_and(|v| v.static_servers.is_empty()) {
         recovery_blockers.push("Источник IPv4 DNS (DHCP/статический) не доказан".to_owned());
     }
     // Independent, read-only registry evidence supplements the DNS API.
@@ -544,12 +559,11 @@ fn validate_mode(mode: &DnsServerMode, ipv6: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn mode_from_api(servers: Vec<String>, flags: u64, flag: u64) -> DnsServerMode {
-    if flags & flag == 0 {
-        DnsServerMode::Automatic
-    } else {
-        mode_from_servers(Some(servers))
-    }
+/// Derive static/automatic mode from the parsed server list.
+/// Windows 10/11 GetInterfaceDnsSettings frequently returns Flags == 0
+/// even when NameServer / ProfileNameServer are populated.
+fn mode_from_api(servers: Vec<String>, _flags: u64, _flag: u64) -> DnsServerMode {
+    mode_from_servers(Some(servers))
 }
 
 /// Capture exact static/automatic DNS source for both IP families and
@@ -617,13 +631,6 @@ pub fn capture_adapter_dns(interface_guid: &str) -> Result<AdapterDnsSnapshot, S
     })
 }
 
-fn mode_text(mode: &DnsServerMode) -> String {
-    match mode {
-        DnsServerMode::Automatic => String::new(),
-        DnsServerMode::Static(values) => values.join(","),
-    }
-}
-
 fn set_interface_static_dns(
     interface_guid: &str,
     ipv6: bool,
@@ -686,14 +693,92 @@ fn set_profile_static_dns(
     Ok(())
 }
 
-fn reset_interface_dns_to_automatic(interface_name: &str, ipv6: bool) -> Result<(), String> {
+fn format_netsh_stderr(stderr: &[u8]) -> String {
+    match std::str::from_utf8(stderr) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!(": {trimmed}")
+            }
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// Look up numeric interface indices (IPv4 IfIndex, IPv6 IfIndex, ipv6_enabled)
+/// for a canonical GUID so netsh never relies on localized interface names.
+fn lookup_interface_indices(interface_guid: &str) -> Result<(u32, u32, bool), String> {
+    parse_guid(interface_guid)?;
+    let mut requested_bytes = INITIAL_BUFFER_BYTES;
+    for _ in 0..5 {
+        if requested_bytes > MAX_BUFFER_BYTES {
+            return Err("Список сетевых адаптеров превышает допустимый размер".to_owned());
+        }
+        let words = requested_bytes.div_ceil(std::mem::size_of::<u64>());
+        let mut buffer = vec![0u64; words];
+        let mut actual_bytes = (buffer.len() * std::mem::size_of::<u64>()) as u32;
+        let status = unsafe {
+            GetAdaptersAddresses(
+                0,
+                0,
+                null::<c_void>(),
+                buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut actual_bytes,
+            )
+        };
+        if status == ERROR_BUFFER_OVERFLOW {
+            requested_bytes = (actual_bytes as usize).max(requested_bytes.saturating_mul(2));
+            continue;
+        }
+        if status != 0 {
+            return Err(format!(
+                "Windows не смогла получить список адаптеров (код {status})"
+            ));
+        }
+        let mut current = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let mut count = 0usize;
+        unsafe {
+            while !current.is_null() && count < MAX_ADAPTERS {
+                let adapter = &*current;
+                let mut guid = GUID::default();
+                if ConvertInterfaceLuidToGuid(&adapter.Luid, &mut guid) == 0
+                    && guid_to_string(&guid).eq_ignore_ascii_case(interface_guid)
+                {
+                    let v4_index = adapter.Anonymous1.Anonymous.IfIndex;
+                    let v6_index = adapter.Ipv6IfIndex;
+                    let ipv6_enabled = v6_index != 0;
+                    return Ok((v4_index, v6_index, ipv6_enabled));
+                }
+                current = adapter.Next;
+                count += 1;
+            }
+        }
+        return Err("Исходный сетевой адаптер не найден по GUID; backup сохранён".to_owned());
+    }
+    Err("Конфигурация адаптеров изменялась во время чтения; попробуйте ещё раз".to_owned())
+}
+
+fn reset_interface_dns_to_automatic(
+    interface_index: u32,
+    fallback_name: &str,
+    ipv6: bool,
+) -> Result<(), String> {
+    if interface_index == 0 {
+        return Err(format!(
+            "Не найден числовой индекс интерфейса {} для восстановления {} DNS",
+            fallback_name,
+            if ipv6 { "IPv6" } else { "IPv4" }
+        ));
+    }
     let root = std::env::var_os("SystemRoot")
         .ok_or_else(|| "Не найден каталог Windows для восстановления DHCP DNS".to_owned())?;
     let netsh = std::path::PathBuf::from(root)
         .join("System32")
         .join("netsh.exe");
     let family = if ipv6 { "ipv6" } else { "ipv4" };
-    let interface = format!("name={interface_name}");
+    let interface = format!("name={interface_index}");
     let output = Command::new(netsh)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .args([
@@ -708,11 +793,14 @@ fn reset_interface_dns_to_automatic(interface_name: &str, ipv6: bool) -> Result<
         .map_err(|error| format!("Не удалось запустить netsh для восстановления DNS: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "Windows не смогла вернуть {} DNS в автоматический режим для {} ({}): {}",
+            "Windows не смогла вернуть {} DNS в автоматический режим для {} (код {}){}",
             family,
-            interface_name,
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            fallback_name,
+            output
+                .status
+                .code()
+                .map_or_else(|| "неизвестно".to_owned(), |c| c.to_string()),
+            format_netsh_stderr(&output.stderr)
         ));
     }
     Ok(())
@@ -735,31 +823,32 @@ fn restore_profile_dns(
 /// profile originally had its own static resolver. Automatic profiles remain
 /// automatic and inherit the interface DNS configuration.
 pub fn apply_adapter_loopback_dns(snapshot: &AdapterDnsSnapshot) -> Result<(), String> {
+    let ipv6_enabled = lookup_interface_indices(&snapshot.interface_guid)
+        .map(|(_, _, enabled)| enabled)
+        .unwrap_or(true);
     set_interface_static_dns(&snapshot.interface_guid, false, &["127.0.0.1".to_owned()])?;
     if matches!(snapshot.ipv4_profile, DnsServerMode::Static(_)) {
         set_profile_static_dns(&snapshot.interface_guid, false, &["127.0.0.1".to_owned()])?;
     }
-    set_interface_static_dns(&snapshot.interface_guid, true, &["::1".to_owned()])?;
-    if matches!(snapshot.ipv6_profile, DnsServerMode::Static(_)) {
-        set_profile_static_dns(&snapshot.interface_guid, true, &["::1".to_owned()])?;
+    if ipv6_enabled {
+        set_interface_static_dns(&snapshot.interface_guid, true, &["::1".to_owned()])?;
+        if matches!(snapshot.ipv6_profile, DnsServerMode::Static(_)) {
+            set_profile_static_dns(&snapshot.interface_guid, true, &["::1".to_owned()])?;
+        }
     }
     Ok(())
 }
 
 /// Restore exact static DNS with SetInterfaceDnsSettings and return automatic
-/// DNS to DHCP/RA using netsh's documented source=dhcp operation.
+/// DNS to DHCP/RA using netsh's documented source=dhcp operation with numeric
+/// interface indices to avoid localized interface-name failures.
 pub fn restore_adapter_dns(snapshot: &AdapterDnsSnapshot) -> Result<(), String> {
-    // The interface can be renamed while the controller is active.
-    // Restore automatic DNS by the CURRENT name belonging to the saved GUID,
-    // never by a stale name that may now point to a different adapter.
-    let current_name = list_adapters()?
-        .into_iter()
-        .find(|adapter| adapter.guid.eq_ignore_ascii_case(&snapshot.interface_guid))
-        .ok_or_else(|| "Исходный сетевой адаптер не найден по GUID; backup сохранён".to_owned())?
-        .name;
+    let (v4_index, v6_index, ipv6_enabled) = lookup_interface_indices(&snapshot.interface_guid)?;
     let mut errors = Vec::new();
     let ipv4 = match &snapshot.ipv4 {
-        DnsServerMode::Automatic => reset_interface_dns_to_automatic(&current_name, false),
+        DnsServerMode::Automatic => {
+            reset_interface_dns_to_automatic(v4_index, &snapshot.adapter_name, false)
+        }
         DnsServerMode::Static(servers) => {
             set_interface_static_dns(&snapshot.interface_guid, false, servers)
         }
@@ -771,17 +860,26 @@ pub fn restore_adapter_dns(snapshot: &AdapterDnsSnapshot) -> Result<(), String> 
         errors.push(format!("IPv4 profile: {error}"));
     }
 
-    let ipv6 = match &snapshot.ipv6 {
-        DnsServerMode::Automatic => reset_interface_dns_to_automatic(&current_name, true),
-        DnsServerMode::Static(servers) => {
-            set_interface_static_dns(&snapshot.interface_guid, true, servers)
+    let has_static_v6_reg = registry_source::inspect(&snapshot.interface_guid)
+        .ok()
+        .and_then(|reg| reg.ipv6_static)
+        .is_some_and(|servers| !servers.is_empty());
+    if ipv6_enabled || matches!(snapshot.ipv6, DnsServerMode::Static(_)) || has_static_v6_reg {
+        let target_v6 = if v6_index != 0 { v6_index } else { v4_index };
+        let ipv6 = match &snapshot.ipv6 {
+            DnsServerMode::Automatic => {
+                reset_interface_dns_to_automatic(target_v6, &snapshot.adapter_name, true)
+            }
+            DnsServerMode::Static(servers) => {
+                set_interface_static_dns(&snapshot.interface_guid, true, servers)
+            }
+        };
+        if let Err(error) = ipv6 {
+            errors.push(format!("IPv6: {error}"));
         }
-    };
-    if let Err(error) = ipv6 {
-        errors.push(format!("IPv6: {error}"));
-    }
-    if let Err(error) = restore_profile_dns(snapshot, true, &snapshot.ipv6_profile) {
-        errors.push(format!("IPv6 profile: {error}"));
+        if let Err(error) = restore_profile_dns(snapshot, true, &snapshot.ipv6_profile) {
+            errors.push(format!("IPv6 profile: {error}"));
+        }
     }
 
     if errors.is_empty() {
@@ -833,6 +931,21 @@ pub fn verify_adapter_restored(snapshot: &AdapterDnsSnapshot) -> Result<(), Stri
         ));
     }
     Ok(())
+}
+
+/// Best-effort Windows DNS client cache flush (`ipconfig /flushdns`).
+/// Never fails hard so apply/restore/recovery transactions stay unaffected.
+pub fn flush_dns_cache() {
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let ipconfig = std::path::PathBuf::from(root)
+        .join("System32")
+        .join("ipconfig.exe");
+    let _ = Command::new(ipconfig)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .arg("/flushdns")
+        .output();
 }
 
 #[cfg(test)]
@@ -887,8 +1000,29 @@ mod tests {
             "Ethernet-WFP 802.3 MAC Layer LightWeight Filter-0000",
             "Ethernet-WFP Native MAC Layer LightWeight Filter-0000",
             "Ethernet (отладчик ядра)",
+            "Подключение по локальной сети* 7",
+            "Беспроводная сеть-Virtual WiFi Filter Driver-0000",
+            "Беспроводная сеть-Native WiFi Filter Driver-0000",
+            "Подключение по локальной сети* 1",
+            "Сетевое подключение Bluetooth",
         ] {
-            assert!(known_pseudo_interface(name, ""), "{name}");
+            let desc = match name {
+                "Подключение по локальной сети* 7" => "WAN Miniport (IP)",
+                "Беспроводная сеть-Virtual WiFi Filter Driver-0000" => {
+                    "Intel(R) Wi-Fi 6E AX211 160MHz-Virtual WiFi Filter Driver-0000"
+                }
+                "Беспроводная сеть-Native WiFi Filter Driver-0000" => {
+                    "Intel(R) Wi-Fi 6E AX211 160MHz-Native WiFi Filter Driver-0000"
+                }
+                "Подключение по локальной сети* 1" => {
+                    "Microsoft Wi-Fi Direct Virtual Adapter"
+                }
+                "Сетевое подключение Bluetooth" => {
+                    "Bluetooth Device (Personal Area Network)"
+                }
+                _ => "",
+            };
+            assert!(known_pseudo_interface(name, desc), "{name} ({desc})");
         }
         assert!(known_pseudo_interface(
             "Ethernet 2",
@@ -902,6 +1036,28 @@ mod tests {
             "Wi-Fi",
             "Qualcomm Atheros Wireless Adapter"
         ));
+    }
+
+    #[test]
+    fn mode_from_servers_and_api_ignores_zero_flags() {
+        assert_eq!(
+            mode_from_servers(Some(vec!["1.1.1.1".into()])),
+            DnsServerMode::Static(vec!["1.1.1.1".into()])
+        );
+        assert_eq!(mode_from_servers(Some(vec![])), DnsServerMode::Automatic);
+        assert_eq!(mode_from_servers(None), DnsServerMode::Automatic);
+        assert_eq!(
+            mode_from_api(vec!["127.0.0.1".into()], 0, DNS_SETTING_NAMESERVER as u64),
+            DnsServerMode::Static(vec!["127.0.0.1".into()])
+        );
+        assert_eq!(
+            mode_from_api(
+                vec![],
+                DNS_SETTING_NAMESERVER as u64,
+                DNS_SETTING_NAMESERVER as u64
+            ),
+            DnsServerMode::Automatic
+        );
     }
 
     #[test]

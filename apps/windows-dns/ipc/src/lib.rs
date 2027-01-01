@@ -6,6 +6,7 @@ use mnebydns_core::ServiceReport;
 
 pub const MAX_FRAME: usize = 4096;
 pub const MAX_STATUS_AGE_MS: u64 = 15_000;
+pub const MAX_SAVED_REGIONS: usize = 16;
 
 pub fn encode_status(report: &ServiceReport) -> Result<Vec<u8>, String> {
     if report.schema_version != 1 {
@@ -52,15 +53,15 @@ pub fn decode_status(raw: &[u8], current_ms: u64) -> Result<ServiceReport, Strin
     if status
         .profile_region
         .as_deref()
-        .is_some_and(|region| !matches!(region, "de" | "fi"))
+        .is_some_and(|region| !mnebydns_core::is_valid_country_code(region))
     {
         return Err("Service returned an unknown profile region".into());
     }
-    if status.saved_regions.len() > 2
+    if status.saved_regions.len() > MAX_SAVED_REGIONS
         || status
             .saved_regions
             .iter()
-            .any(|region| !matches!(region.as_str(), "de" | "fi"))
+            .any(|region| !mnebydns_core::is_valid_country_code(region))
     {
         return Err("Service returned invalid saved regions".into());
     }
@@ -147,5 +148,24 @@ mod tests {
         assert!(decode_status(&vec![b'a'; MAX_FRAME + 1], 1000).is_err());
         report.schema_version = 2;
         assert!(encode_status(&report).is_err());
+    }
+
+    #[test]
+    fn accepts_any_two_letter_country_codes_and_rejects_invalid_lists() {
+        let mut report = sample();
+        report.profile_region = Some("nl".into());
+        report.saved_regions = vec!["cy".into(), "nl".into(), "us".into(), "xx".into()];
+        let encoded = encode_status(&report).unwrap();
+        let decoded = decode_status(&encoded, 1200).unwrap();
+        assert_eq!(decoded.profile_region.as_deref(), Some("nl"));
+        assert_eq!(decoded.saved_regions, vec!["cy", "nl", "us", "xx"]);
+
+        report.profile_region = Some("DE".into());
+        assert!(decode_status(&encode_status(&report).unwrap(), 1200).is_err());
+        report.profile_region = Some("../".into());
+        assert!(decode_status(&encode_status(&report).unwrap(), 1200).is_err());
+        report.profile_region = Some("de".into());
+        report.saved_regions = (0..=MAX_SAVED_REGIONS).map(|_| "de".into()).collect();
+        assert!(decode_status(&encode_status(&report).unwrap(), 1200).is_err());
     }
 }

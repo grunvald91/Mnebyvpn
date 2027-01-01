@@ -18,7 +18,8 @@ const home = html.split('<section id="home" class="view home-view">')[1]?.split(
 const settings = html.split('<section id="settings" class="view hidden">')[1];
 assert.ok(home, 'Missing home dashboard');
 assert.ok(settings, 'Missing Settings');
-assert.equal((home.match(/<button\b/g) || []).length, 3, 'Home must have one power button and two country setup shortcuts');
+assert.equal((home.match(/<button\b/g) || []).length, 1, 'Home static HTML must have only the centered power button; countries render dynamically');
+assert.ok(home.includes('id="region-row"'), 'Missing dynamic region row container');
 assert.ok(home.includes('id="toggle-system-dns"'), 'Missing one-button DNS control');
 assert.ok(!home.includes('Тестовый режим'), 'Home must not pretend to be a test screen');
 assert.ok(!home.includes('run-all-tests'), 'Connection tests belong in Settings');
@@ -61,7 +62,7 @@ assert.ok(js.includes('testSavedProfile()'), 'Saved profile must be testable wit
 assert.ok(js.includes("systemDnsPendingAction = 'Upgrade'"), 'Upgrade must serialize with DNS changes');
 assert.ok(service.includes('ControlRequest::ConfigureOnly(host) => save_profile(host, false)'),
   'Saving an address must persist with DNS disabled');
-assert.ok(rust.includes('ControlRequest::ConfigureOnly(hostname.to_ascii_lowercase())'),
+assert.ok(rust.includes('ControlRequest::ConfigureOnly(hostname)'),
   'Save must not send ConfigureAndEnable');
 assert.ok(css.includes('prefers-reduced-motion') && css.includes('focus-visible'),
   'Motion accessibility or keyboard focus styling missing');
@@ -86,15 +87,22 @@ assert.ok(css.includes(".power-toggle::before{content:'';position:absolute;left:
 
 new Script(animation, { filename: 'design.js' });
 
-assert.ok(js.includes('function personalRegion(host)'), 'Region mapping must be explicit and use the issuer contract');
+assert.ok(js.includes('function personalRegion(host)'), 'Region helper must handle MNEBY zone markers');
+assert.ok(js.includes('function renderRegionRow(busy)'), 'Home country switcher must render dynamically');
+assert.ok(js.includes('function createFlagElement(region)'), 'Dynamic SVG flag builder missing');
+assert.ok(js.includes('RemoveRegion') && js.includes('SelectRegion'), 'Dynamic country select and remove commands missing');
 
 assert.ok(js.includes('connectionTestBusy()'), 'Serialize DNS commands with diagnostics');
 assert.ok(ipc.includes('Retry only before any opcode is sent'), 'Retry only pre-dispatch IPC connection failures');
 
 assert.ok(ipc.includes('Control response receipt'), 'Do not disconnect before the reply can be consumed');
-assert.ok(css.includes('--power-size:clamp(96px,min(35.6vw,27vh),164px)'), 'Power and error area must fit short windows');
+assert.ok(css.includes('--power-size:clamp(96px,min(28vw,24vh),128px)'), 'Power and error area must fit short windows');
+assert.ok(html.includes('id="close-menu-button"') && html.includes('id="brandbar"'), 'Drawer close button and floating brandbar missing');
 
 assert.ok(html.includes('id="settings-back"') && html.includes('id="diagnostics-back"'), 'Settings and diagnostics need a direct path back');
 assert.ok(js.includes('savedProfileRegion') && js.includes('setMenuBackgroundInert'), 'Country selection and keyboard focus must reflect actual state');
 
 assert.ok(js.includes('waitRegionState') && js.includes('switchSavedRegion'), 'Switch only after confirmed restoration');
+assert.ok(html.includes('id="saved-regions-list"') && html.includes('id="cancel-edit-profile"'), 'Settings must list saved countries and allow cancelling add flow');
+assert.ok(html.includes('id="dot-step-dot"') && html.includes('id="proxy-step-dot"'), 'Step indicators must use semantic status dots rather than numbered badges');
+assert.ok(!html.includes('step-number'), 'Avoid decorative numbered badges on non-sequential test steps');
