@@ -1,0 +1,48 @@
+name: Offline stage-web disabled support ACL fixture
+on:
+  push:
+    branches: [fix/stage-web-disabled-support-retention]
+    paths:
+      - 'apps/web/src/server.ts'
+      - 'tests/integration/stage-web-disabled-support.test.ts'
+      - '.github/workflows/stage-web-disabled-support-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: mnebyvpn_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      STAGE_WEB_FIXTURE_ONLY: 'yes'
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: test
+      PGPASSWORD: test
+      PGDATABASE: mnebyvpn_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: |
+          for p in db/migrations/0001_initial.sql db/migrations/0004_catalog_and_orders.sql db/migrations/0018_website_support_tickets.sql; do
+            psql -X -v ON_ERROR_STOP=1 -f "$p" >/dev/null
+          done
+          node --experimental-strip-types --test tests/integration/stage-web-disabled-support.test.ts
