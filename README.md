@@ -1,3 +1,35 @@
+<div align="center">
+
+<img src="apps/windows-dns/ui/logo.png" alt="MNEBY Smart DNS" width="84" />
+
+# MNEBY Smart DNS для Windows
+
+Простое приложение для личного использования на Windows 10 и Windows 11 — установка в пару кликов, без ручной настройки системы.
+
+### [⬇️ Скачать MNEBY Smart DNS (v0.21.0 · 6,8 МБ · Windows 10/11 x64)](https://github.com/grunvald91/Mnebyvpn/raw/feat/windows-dns-neon-killswitch/apps/windows-dns/installer/out/MNEBY-Smart-DNS-Setup-0.21.0.exe)
+
+<sub>SHA-256: `d81a524c475df3b2941efbcc234064e3903d68f50cd1ad3f2b28da9c91daad49` · [Файл проверки](apps/windows-dns/installer/out/SHA256.txt)</sub>
+
+<br />
+
+<img src="apps/windows-dns/docs/preview-home.png" alt="MNEBY Smart DNS" width="320" />
+
+</div>
+
+## Как установить и включить
+
+1. **Скачайте установщик** по ссылке выше (`MNEBY-Smart-DNS-Setup-0.21.0.exe`).
+2. **Запустите файл** двойным кликом. Если Windows покажет синее окно SmartScreen, нажмите **«Подробнее» → «Выполнить в любом случае»**, затем **«Далее» → «Установить»**.
+3. **Вставьте вашу DNS-ссылку** — программа откроется сама; нажмите **«+»** внизу (или меню `☰` → **«Настройки DNS»**), вставьте ссылку и нажмите **«Сохранить»**.
+4. **Нажмите большую круглую кнопку** в центре главного экрана. Голубое неоновое свечение означает, что Smart DNS включён.
+
+[Подробная инструкция и частые вопросы](apps/windows-dns/README.md)
+
+---
+
+<details>
+<summary><strong>Документация платформы MNEBYVPN (для разработчиков)</strong></summary>
+
 # Мне бы VPN — MNEBYVPN
 
 **Статус 06.11.2026:** в main есть TypeScript/SQL и offline тесты этапов 1–10. Реальные VPN/DoT/SNI узлы, оплаты и публичный веб-кабинет пока **НЕ ПОДТВЕРЖДЕНЫ**. Коммерческий релиз **BLOCKED**: [единый реестр](docs/release-gates.md).
@@ -92,3 +124,5 @@
 ## Веб-кабинет (этап 11)
 
 Отдельная адаптивная страница покупки и управления подписками VPN / Smart DNS: Telegram OpenID Connect, каталог из PostgreSQL, остаток дней, честное отображение DNS-квоты, история заказов, защищённый Prodamus checkout (пока выключен до live-проверок). **Не развернуто в production.** [Описание, переменные и блокеры](docs/web-cabinet.md).
+
+</details>
