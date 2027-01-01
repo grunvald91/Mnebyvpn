@@ -1,0 +1,19 @@
+name: Offline fixed signed node transport tests
+on:
+  push:
+    branches: [ops/planeta-node-rpc-loopback-held-20270102]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --experimental-strip-types --test tests/profile-readonly-hold.test.ts tests/signed-node-private-transport.test.ts
