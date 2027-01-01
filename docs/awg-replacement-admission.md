@@ -47,3 +47,11 @@ key, node identity and presence of the external E2E proof digest. It returns
 only the candidate IP and proof digest, not customer identifiers. It remains
 a plan, not a grant: the future production allocator must hold row locks,
 match independently approved proof/release and recheck billing before mutation.
+
+The assembler accepts exactly the infra target, enrollment and synthetic
+delivery schemas plus independently checked public material and runtime
+approval. It verifies all three records' node/host/publication flags and
+key pins, then returns the validated app review object for the protected
+manual worker configuration. This avoids hand-transcribing host/pool/key
+identity or accepting aliases/defaults. It does not import any old server
+configuration or credentials.

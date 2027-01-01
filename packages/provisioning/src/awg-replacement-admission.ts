@@ -201,3 +201,42 @@ export function verifyReplacementSshIdentity(node:VerifiedReplacementNode,public
   const blob=sshBlob(publicOutput.trimEnd().split(' ').slice(0,2).join(' '));
   require(replacementSha(blob)===node.deliverySshSha256);
 }
+
+/** Convert the exact existing infra target/trust/delivery records into the
+ * application's single reviewed object. No alternate field aliases or
+ * implicit defaults; the caller still independently supplies public material
+ * and reviewed runtime/build hashes, never node private material.
+ */
+export function assembleReplacementReview(input:unknown):Record<string,unknown>{
+  const x=exact(input,['target','trust','delivery','runtimeApproval','nodePublicSpki',
+    'serverPublicKey','syntheticPeerPublicKey','reviewedMaterialSha256','reviewedBinaryHashes']);
+  const t=exact(x.target,['schema_version','node_id','country','ssh_ipv4','stage_hostname',
+    'host_key_fingerprint','awg_pool','approved_for_staging','subscriber_publication_allowed']);
+  const u=exact(x.trust,['schema_version','node_id','stage_hostname','node_public_sha256',
+    'controller_public_spki','controller_public_sha256','enrollment_ssh_public','enrollment_ssh_sha256',
+    'approved_for_enrollment_stage','subscriber_publication_allowed']);
+  const d=exact(x.delivery,['schema_version','node_id','stage_hostname','delivery_ssh_public',
+    'delivery_ssh_sha256','synthetic_entitlement_id','synthetic_peer_sha256','approved_for_synthetic_delivery',
+    'subscriber_publication_allowed']);
+  require([t,u,d].every(v=>v.schema_version===1&&v.node_id===t.node_id&&
+    v.stage_hostname===t.stage_hostname&&v.subscriber_publication_allowed===false)&&
+    t.approved_for_staging===true&&u.approved_for_enrollment_stage===true&&d.approved_for_synthetic_delivery===true);
+  const node=spki(x.nodePublicSpki);
+  const controller=base64(u.controller_public_spki,44);
+  require(replacementSha(node.raw)===text(u.node_public_sha256,SHA)&&
+    replacementSha(controller)===text(u.controller_public_sha256,SHA));
+  const enrollment=sshBlob(u.enrollment_ssh_public);
+  require(replacementSha(enrollment)===text(u.enrollment_ssh_sha256,SHA)&&
+    !enrollment.subarray(19).equals(node.raw.subarray(12))&&!enrollment.subarray(19).equals(controller.subarray(12)));
+  const review={schemaVersion:1,nodeId:t.node_id,country:t.country,endpointHost:t.stage_hostname,
+    endpointPort:51821,sshIpv4:t.ssh_ipv4,awgPool:t.awg_pool,nodePublicSpki:x.nodePublicSpki,
+    controllerPublicSpki:controller.toString('base64url'),serverPublicKey:x.serverPublicKey,
+    hostKeyFingerprint:t.host_key_fingerprint,enrollmentSshSha256:u.enrollment_ssh_sha256,
+    deliverySshPublic:d.delivery_ssh_public,deliverySshSha256:d.delivery_ssh_sha256,
+    syntheticEntitlementId:d.synthetic_entitlement_id,syntheticPeerPublicKey:x.syntheticPeerPublicKey,
+    syntheticPeerSha256:d.synthetic_peer_sha256,reviewedMaterialSha256:x.reviewedMaterialSha256,
+    reviewedBinaryHashes:x.reviewedBinaryHashes,runtimeApproval:x.runtimeApproval,
+    approvedForSyntheticDelivery:true,subscriberPublicationAllowed:false};
+  verifyReplacementNode(review);
+  return review;
+}

@@ -30,5 +30,6 @@ export function replacementFixture(country:'fi'|'de'='fi'){
     reviewedMaterialSha256:replacementSha(message),reviewedBinaryHashes:hashes,runtimeApproval,
     approvedForSyntheticDelivery:true,subscriberPublicationAllowed:false};
   return {review,message,node,controller,hostKnown:endpointHost+' ssh-ed25519 '+hostBlob.toString('base64')+'\n',
+    enrollmentPublic:"ssh-ed25519 "+sshBlob(spki(enrollment.publicKey)).toString("base64"),
     deliveryPublic:review.deliverySshPublic+'\n'};
 }
