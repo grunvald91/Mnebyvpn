@@ -10,6 +10,14 @@ import {vpnCountryLabel} from './incy-subscription-presentation.ts';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIXED_NODE_URL='http://10.66.77.1:18944/v1/provision';
+const PLANETA_LOOPBACK_NODE_URL='http://127.0.0.1:18944/v1/provision';
+/** Explicit private route, never an arbitrary user-supplied URL. */
+export function signedNodeEndpoint(env:NodeJS.ProcessEnv):string {
+  const mode=env.MNEBYVPN_NODE_PRIVATE_TRANSPORT;
+  if(mode===undefined||mode==='')return FIXED_NODE_URL;
+  if(mode==='planeta-loopback-v1')return PLANETA_LOOPBACK_NODE_URL;
+  throw Error('Unsupported signed node private transport');
+}
 const WEB_PROFILE_HOST='cdn.servgo.ru';
 // Country-only customer-facing label; transport remains in URI fields.
 const NODE_DISPLAY_NAME=vpnCountryLabel('Германия','DE');
@@ -84,18 +92,20 @@ export class SignedXrayNodeApi implements ProvisioningAdapter {
   readonly enforcesHardExpiry=true as const;
   private readonly key:Buffer;
   private readonly fetcher:typeof fetch;
+  private readonly endpoint:string;
   /** Foreign node clock minus database/server clock, rounded to whole seconds. */
   private clockOffsetMs=0;
-  constructor(keyHex:string,fetcher:typeof fetch=fetch){
+  constructor(keyHex:string,fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env){
     if(!/^[0-9a-f]{64}$/i.test(keyHex))throw Error('Invalid node signing key');
     this.key=Buffer.from(keyHex,'hex');
     this.fetcher=fetcher;
+    this.endpoint=signedNodeEndpoint(env);
   }
   private async action(body:Record<string,unknown>):Promise<Record<string,unknown>>{
     const raw=JSON.stringify({...body,ts:Math.floor(Date.now()/1000)});
     const mac=createHmac('sha256',this.key).update(raw,'utf8').digest('hex');
     const sentAt=Date.now();
-    const reply=await this.fetcher(FIXED_NODE_URL,{
+    const reply=await this.fetcher(this.endpoint,{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(7000),
       headers:{'Content-Type':'application/json','X-Mnebyvpn-Signature':mac},
       body:raw,
