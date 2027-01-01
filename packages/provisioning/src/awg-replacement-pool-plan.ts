@@ -33,7 +33,7 @@ export async function inspectReplacementPoolPlan(db:Db,node:VerifiedReplacementN
     // material. Include revoked/expired addresses because bindings are
     // immutable until a separately approved rotation reclaims them.
     const used=await client.query(
-      'SELECT host(client_ipv4) AS client_ipv4 FROM vpn_awg_peer_allocations '+
+      'SELECT host(client_ipv4) AS client_ipv4 FROM vpn_awg_replacement_allocations '+
       'WHERE node_id=$1 ORDER BY client_ipv4',[node.nodeId]);
     const planned=planReplacementAddress(node,used.rows.map(row=>row.client_ipv4));
     await client.query('COMMIT');

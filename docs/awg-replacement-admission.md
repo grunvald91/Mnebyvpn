@@ -55,3 +55,18 @@ key pins, then returns the validated app review object for the protected
 manual worker configuration. This avoids hand-transcribing host/pool/key
 identity or accepting aliases/defaults. It does not import any old server
 configuration or credentials.
+
+Separate customer-delivery approval and ledger: a new Ed25519 release domain
+binds the exact reviewed node runtime, external proof digest, port/pool,
+controller/node identity and an independent production forced-command SSH key.
+It explicitly cannot publish a subscription. The 0168 migration creates
+empty isolated replacement release/allocation/outbox tables; legacy FI worker
+and its outbox are unchanged. An optional separate replacement worker may
+lock the release/pool/enrollment and billing rows without gaining write
+access to those records. Transactions allocate unique pool-bound addresses
+(excluding .253), verify current active entitlement revision and expiry,
+preserve existing peer binding, sign at most seven days, and atomically
+persist a replacement-only outbox command. A signed revoke can stage even
+after release revocation, provided the enrolled identity and pool still match.
+No migration or service is executed on a real host. Subscriber publication
+remains explicitly false; this stage is not a replacement runtime approval.

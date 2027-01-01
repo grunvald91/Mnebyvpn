@@ -99,7 +99,7 @@ export function replacementRuntimeMessage(v:unknown):Buffer{
 export type VerifiedReplacementNode=Readonly<{
   nodeId:string;country:'fi'|'de';endpointHost:string;endpointPort:51821;sshIpv4:string;
   awgPool:string;prefix:string;nodePublicSpki:string;controllerPublicSpki:string;
-  serverPublicKey:string;hostKeyFingerprint:string;deliverySshSha256:string;
+  serverPublicKey:string;hostKeyFingerprint:string;enrollmentSshSha256:string;deliverySshSha256:string;
   syntheticEntitlementId:string;syntheticPeerPublicKey:string;syntheticIpv4:string;
   approvalSha256:string;subscriberPublicationAllowed:false;
 }>;
@@ -140,7 +140,7 @@ export function verifyReplacementNode(review:unknown):VerifiedReplacementNode{
     sshIpv4:publicAddress(r.sshIpv4),awgPool:prefix+'.0/24',prefix,
     nodePublicSpki:node.raw.toString('base64url'),controllerPublicSpki:controller.raw.toString('base64url'),
     serverPublicKey:server.toString('base64'),hostKeyFingerprint:text(r.hostKeyFingerprint,/^SHA256:[A-Za-z0-9+/]{43}$/),
-    deliverySshSha256:deliveryHash,syntheticEntitlementId:text(r.syntheticEntitlementId,UUID),
+    enrollmentSshSha256:text(r.enrollmentSshSha256,SHA),deliverySshSha256:deliveryHash,syntheticEntitlementId:text(r.syntheticEntitlementId,UUID),
     syntheticPeerPublicKey:peer.toString('base64'),syntheticIpv4:prefix+'.253',
     approvalSha256,subscriberPublicationAllowed:false,
   });
