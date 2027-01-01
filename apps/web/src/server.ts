@@ -25,6 +25,8 @@ import {isCanonicalAwgPublicKey,loadVerifiedAwgMaterial}
   from '../../../packages/provisioning/src/awg-subscriber-material.ts';
 import {deriveSubscriptionAwgIdentity,verifiedIncyAwgLine}
   from '../../../packages/provisioning/src/awg-in-subscription.ts';
+import {replacementPublicationsFromEnv,loadReplacementSubscriptionLine}
+  from '../../../packages/provisioning/src/awg-replacement-subscription.ts';
 import {germanTransportsWithReality,germanTransportsWithXhttp,germanWebSocketOnly,
   keepSupportedAdditionalTransport,incySubscriptionHeaders,
   incyExpiredSubscriptionHeaders,incyExpiredSubscriptionBody,
@@ -174,6 +176,12 @@ const deRealityInSubscriptionEnabled=
   process.env.WEB_DE_REALITY_IN_SUBSCRIPTION_ENABLED==='yes';
 const deXhttpInSubscriptionEnabled=
   process.env.WEB_DE_XHTTP_IN_SUBSCRIPTION_ENABLED==='yes';
+// Separate replacement publication gate; misconfiguration cannot hide existing FI/DE profiles.
+const replacementAwgPublications=(()=>{
+  try{return replacementPublicationsFromEnv(process.env.WEB_REPLACEMENT_AWG_PUBLICATION_ENABLED,
+    process.env.WEB_REPLACEMENT_AWG_PUBLICATION_JSON);}
+  catch{console.error('Replacement AWG publication configuration unavailable');return [];}
+})();
 const awgSubscriptionIdentityRoot=awgInSubscriptionEnabled
   ?required('AWG_INCY_SUBSCRIPTION_SEED'):'';
 if(awgInSubscriptionEnabled&&!awgMaterialEnabled)
@@ -1031,18 +1039,29 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       }
       return null;
     };
-    const [germanProfile,[extraProfiles,fiProfile]]=await Promise.all([
+    const loadReplacementProfiles=async():Promise<string[]>=>{
+      const lines:string[]=[];
+      for(const reviewed of replacementAwgPublications){
+        try{
+          const line=await loadReplacementSubscriptionLine(subscriptionPool,reviewed,owner,sessionHash(subMatch[1]));
+          if(line)lines.push(line);
+        }catch{console.error('Replacement AWG subscription entry unavailable');}
+      }
+      return lines;
+    };
+    const [germanProfile,[extraProfiles,fiProfile,replacementProfiles]]=await Promise.all([
       loadGermanProfile(),
-      (async():Promise<[string[],string|null]>=>{
+      (async():Promise<[string[],string|null,string[]]>=>{
         // Keep one subscriptionPool checkout per request (max: 3) while
         // overlapping DE HTTP bridge latency with local DB reads.
         const extras=await loadExtraProfiles();
         const fi=await loadFiProfile();
-        return [extras,fi];
+        const replacements=await loadReplacementProfiles();
+        return [extras,fi,replacements];
       })(),
     ]);
     const profileParts=[...extraProfiles,
-      ...(fiProfile?[fiProfile]:[]),...(germanProfile?[germanProfile]:[])];
+      ...(fiProfile?[fiProfile]:[]),...(germanProfile?[germanProfile]:[]),...replacementProfiles];
     if(!profileParts.length){
       res.setHeader('Retry-After','30');
       json(res,503,{code:'VPN_SUBSCRIPTION_UNAVAILABLE'});return;

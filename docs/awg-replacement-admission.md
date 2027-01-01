@@ -81,3 +81,17 @@ lease in an additional Ed25519 frame binding release digest and revision.
 No legacy/synthetic command can be delivered by this path. It cannot publish.
 The corresponding new-node forced handler must be installed and reviewed
 separately before production delivery can be exercised.
+
+Existing personal subscription URL: separate signed publication review binds
+replacement release digest, node identity, exact endpoint/pool, server and
+fresh header-key hashes, plus an independent external client proof. The website
+must explicitly opt in with WEB_REPLACEMENT_AWG_PUBLICATION_ENABLED=yes and
+protected reviewed config, otherwise it never reads or renders a replacement
+entry. The database remains disabled until that exact review is independently
+approved; its read-only function rechecks the same opaque bearer, current
+active billing and provisioning revision, exact applied replacement grant and
+signed node receipt. The website independently verifies signed command and
+publication approval before assembling the per-node X25519 profile. Existing
+FI/DE/VLESS entries remain intact; any replacement failure only suppresses
+that replacement entry. No customer grant creation from GET, no keys in Git
+and no live publication.
