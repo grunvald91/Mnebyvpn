@@ -137,10 +137,23 @@ export function notificationBotToken(env:NodeJS.ProcessEnv=process.env):string{
     throw Error('Missing or invalid Telegram notification token');
   return token;
 }
+/** Explicit private profile-read rehearsal gate; no outbox, notices, or trials. */
+export function profileReadOnlyMode(env:NodeJS.ProcessEnv):boolean{
+  if(env.MNEBYVPN_PROFILE_READ_ONLY!=='yes'){
+    if(env.MNEBYVPN_ENV!=='production'||env.MNEBYVPN_PROVISIONING_WORKER!=='enabled')
+      throw Error('VPN provisioning worker must be explicitly enabled');
+    return false;
+  }
+  if(env.MNEBYVPN_ENV!=='production'||env.MNEBYVPN_PROVISIONING_WORKER!=='disabled'||
+     env.MNEBYVPN_NODE_WORKER!=='enabled'||
+     env.MNEBYDNS_SMART_DNS_WORKER==='enabled'||
+     env.VPN_EXPIRY_REMINDERS_ENABLED==='yes'||
+     env.VPN_PURCHASE_NOTIFICATIONS_ENABLED==='yes')
+    throw Error('Profile read-only mode requires all writers explicitly disabled');
+  return true;
+}
 async function main():Promise<void>{
-  if(process.env.MNEBYVPN_ENV!=='production'||
-     process.env.MNEBYVPN_PROVISIONING_WORKER!=='enabled')
-    throw Error('VPN provisioning worker must be explicitly enabled');
+  const profileReadOnly=profileReadOnlyMode(process.env);
   const actualNode=process.env.MNEBYVPN_NODE_WORKER==='enabled';
   // Real WireGuard-only Xray node enforces expiry in its own process.
   // Panel-only Remnawave stays fail-closed as a fallback.
@@ -162,6 +175,7 @@ async function main():Promise<void>{
   const pool=new Pool({
     connectionString:configured('DATABASE_URL'),
     max:3,connectionTimeoutMillis:3000,idleTimeoutMillis:12000,
+    ...(profileReadOnly?{options:'-c default_transaction_read_only=on'}:{}),
   });
   const abort=new AbortController();
   const stop=()=>abort.abort();
@@ -176,6 +190,7 @@ async function main():Promise<void>{
       res.setHeader('Content-Type','application/json');
       if((req.url==='/guest-trial'||req.url==='/guest-status')&&
          req.method==='POST'&&node){
+        if(profileReadOnly){res.writeHead(503).end('{"code":"READ_ONLY"}');return;}
         const authorization=req.headers.authorization;
         const supplied=typeof authorization==='string'&&
           authorization.startsWith('Bearer ')?authorization.slice(7):'';
@@ -267,10 +282,10 @@ async function main():Promise<void>{
         return;
       }
       try{
-        if(Date.now()-lastCycleSuccess>=20_000)
+        if(!profileReadOnly&&Date.now()-lastCycleSuccess>=20_000)
           throw Error('Provisioning loop not ready');
         await pool.query('SELECT 1');
-        res.writeHead(200).end('{"ready":true}');
+        res.writeHead(200).end(profileReadOnly?'{"ready":true,"mode":"profile-read-only"}':'{"ready":true}');
       }catch{
         res.writeHead(503).end('{"ready":false}');
       }
@@ -280,6 +295,13 @@ async function main():Promise<void>{
         health.once('error',reject);
         health.listen(healthPort,'127.0.0.1',resolve);
       });
+      if(profileReadOnly){
+        // No writer path or sender construction. Abort signal only wakes hold.
+        if(!abort.signal.aborted)await new Promise<void>(resolve=>{
+          abort.signal.addEventListener('abort',()=>resolve(),{once:true});
+        });
+        return;
+      }
       // A proactive Bot API send requires the *bot token*. It is separate from
       // the webhook secret and must be provided only in private runtime-vpn.env.
       const remindersEnabled=process.env.VPN_EXPIRY_REMINDERS_ENABLED==='yes';
