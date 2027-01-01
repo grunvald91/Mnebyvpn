@@ -70,3 +70,14 @@ persist a replacement-only outbox command. A signed revoke can stage even
 after release revocation, provided the enrolled identity and pool still match.
 No migration or service is executed on a real host. Subscriber publication
 remains explicitly false; this stage is not a replacement runtime approval.
+
+The isolated application outbox now has claim and ACK paths. They recheck
+current release, billing, immutable peer and signed command before claiming,
+and check again before accepting a node-signed receipt. An invalid or stale
+billing command is marked stale; ambiguous SSH application never produces a
+false ACK. The production transport requires the distinct pinned production
+SSH key and release-identifying forced-command preflight; it wraps the signed
+lease in an additional Ed25519 frame binding release digest and revision.
+No legacy/synthetic command can be delivered by this path. It cannot publish.
+The corresponding new-node forced handler must be installed and reviewed
+separately before production delivery can be exercised.

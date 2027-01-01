@@ -86,3 +86,10 @@ export function assertReleaseSigner(r:VerifiedReplacementRelease,key:KeyObject):
   require(key?.type==='private'&&key.asymmetricKeyType==='ed25519'&&
     createPublicKey(key).export({format:'der',type:'spki'}).toString('base64url')===r.node.controllerPublicSpki);
 }
+
+export function verifyProductionSshIdentity(r:VerifiedReplacementRelease,publicOutput:string):void{
+  assertVerifiedReplacementRelease(r);
+  require(typeof publicOutput==='string'&&/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]*)?\n$/.test(publicOutput));
+  const b=productionBlob(publicOutput.trimEnd().split(' ').slice(0,2).join(' '));
+  require(replacementSha(b)===r.productionSshSha256);
+}
