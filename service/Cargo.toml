@@ -1,0 +1,13 @@
+[package]
+name = "mnebydns-health-service"
+version = "0.4.0"
+edition = "2021"
+description = "Persistent Windows DNS controller service for mnebyDNS"
+
+[dependencies]
+mnebydns-core = { path = "../dns-core" }
+mnebydns-network = { path = "../network" }
+serde_json = "1"
+windows-service = "0.8.1"
+mnebydns-journal = { path = "../journal" }
+mnebydns-ipc = { path = "../ipc" }

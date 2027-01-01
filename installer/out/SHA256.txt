@@ -1,0 +1,1 @@
+d81a524c475df3b2941efbcc234064e3903d68f50cd1ad3f2b28da9c91daad49  MNEBY-Smart-DNS-Setup-0.21.0.exe

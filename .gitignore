@@ -1,0 +1,6 @@
+**/target/
+**/Cargo.lock
+portable-build/
+src-tauri/gen/
+installer/out/*.exe
+.DS_Store
