@@ -26,3 +26,16 @@ runtime production lease policy; entitlement-bound allocation, verified
 delivery/revocation and actual new-server external client tests; only then
 subscriber publication and regional profile changes. No production release
 flags, legacy worker, database or application deployment are modified here.
+
+The separate opt-in controller entrypoint awg-replacement-synthetic-worker.ts
+now wires the verified review to the existing application signature and receipt
+ABIs. It checks the root-protected pinned host key and public half of the
+dedicated SSH delivery identity, verifies the synthetic UUID is absent from
+billing with a read-only transaction, checks the current enrolled node key,
+uses only the forced SSH command and private synthetic channel, and issues a
+two-minute grant or revoke for reserved .253. The signed receipt must match
+the exact command and expected active peer count. It never touches customer
+allocations, the legacy outbox, release flags or subscription publication.
+It is an explicit manual controller operation, not installed or enabled by
+existing deployment scripts. Generated-key fixture tests simulate transport
+and DB; no live new-node execution has occurred.
