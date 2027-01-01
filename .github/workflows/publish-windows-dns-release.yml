@@ -1,0 +1,82 @@
+name: Publish MNEBY Smart DNS Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+
+      - name: Fetch installer binary and verify SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          EXE_NAME="MNEBY-Smart-DNS-Setup-${VERSION}.exe"
+          git fetch --depth=1 origin feat/windows-dns-neon-killswitch
+          git show "FETCH_HEAD:apps/windows-dns/installer/out/${EXE_NAME}" > "${EXE_NAME}"
+          tr -d '\r' < installer/out/SHA256.txt > SHA256.txt
+          sha256sum -c SHA256.txt
+          ls -lh "${EXE_NAME}" SHA256.txt
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          EXE_NAME="MNEBY-Smart-DNS-Setup-${VERSION}.exe"
+          SHA_HASH="$(awk '{print $1}' SHA256.txt)"
+          cat > release-notes.md <<EOF
+          Простое приложение для подключения личного зашифрованного DNS на Windows 10 и Windows 11 (64-bit).
+
+          ## Скачать
+          Скачайте файл **\`${EXE_NAME}\`** (6,8 МБ) в разделе **Assets** ниже.
+
+          ## Как установить и включить
+          1. Запустите \`${EXE_NAME}\` двойным кликом.
+          2. Если появится синее окно Windows SmartScreen («Система Windows защитила ваш компьютер»), нажмите **«Подробнее» → «Выполнить в любом случае»** (сборка пока без платной цифровой подписи), затем **«Далее» → «Установить»**.
+          3. После установки программа откроется сама — нажмите **«+»** внизу (или меню \`☰\` → **«Настройки DNS»**), вставьте вашу личную DNS-ссылку и нажмите **«Сохранить»**. Страна определится автоматически.
+          4. Нажмите большую круглую кнопку в центре главного экрана. Ярко-голубое неоновое свечение означает, что Smart DNS включён.
+
+          ## Что нового и важно знать
+          - **Индикатор и трей:** яркое голубое неоновое свечение кнопки при активной работе; логотип с орбитой в трее светится ярко, когда DNS работает, и становится тусклым серым при отключении или сбое.
+          - **Строгий Kill-Switch:** при потере связи с DNS-сервером, пока программа включена, интернет специально блокируется до восстановления связи или нажатия **«Выключить»**.
+          - **Безопасное удаление:** через «Параметры» → «Приложения» → **MNEBY Smart DNS** → «Удалить» — стандартные настройки DNS Windows восстанавливаются автоматически.
+          - **Примечание:** Smart DNS не является полноценным VPN и шифрует только DNS-запросы.
+
+          ## Проверка файла
+          SHA-256 (\`${EXE_NAME}\`):
+          \`${SHA_HASH}\`
+          EOF
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          EXE_NAME="MNEBY-Smart-DNS-Setup-${VERSION}.exe"
+          TITLE="MNEBY Smart DNS ${TAG} для Windows"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "${TITLE}" \
+              --notes-file release-notes.md \
+              --latest
+            gh release upload "${TAG}" "${EXE_NAME}" SHA256.txt --clobber
+          else
+            gh release create "${TAG}" "${EXE_NAME}" SHA256.txt \
+              --title "${TITLE}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
