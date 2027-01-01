@@ -1,0 +1,19 @@
+name: Private profile read-only hold tests
+on:
+  push:
+    branches: [ops/planeta-held-readonly-profile-worker-20270102]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: node --experimental-strip-types --test tests/profile-readonly-hold.test.ts
