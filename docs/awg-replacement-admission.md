@@ -39,3 +39,11 @@ allocations, the legacy outbox, release flags or subscription publication.
 It is an explicit manual controller operation, not installed or enabled by
 existing deployment scripts. Generated-key fixture tests simulate transport
 and DB; no live new-node execution has occurred.
+
+The generic DB pool planner now takes one reviewed replacement identity and
+reads its exact enrolled pool plus assigned IP addresses in a repeatable-read,
+read-only transaction. It checks verified state, endpoint, port, pool, server
+key, node identity and presence of the external E2E proof digest. It returns
+only the candidate IP and proof digest, not customer identifiers. It remains
+a plan, not a grant: the future production allocator must hold row locks,
+match independently approved proof/release and recheck billing before mutation.
