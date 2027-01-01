@@ -92,3 +92,15 @@ test('revocation preserves binding, works after release revoked without renewed 
   const no=setup();
   await assert.rejects(stageReplacementCustomerCommand(no.db,no.release,{op:'revoke',entitlementId:id},no.f.controller.privateKey,now));
 });
+
+import {reconcileReplacementAwgOnce,parseReplacementAwgIntent} from '../packages/provisioning/src/awg-replacement-scheduler.ts';
+test('scheduler stages exact missing entitlement identity and refuses malformed or stale allocation',async()=>{
+  const t=setup('fi');const q={...t.db,query:async()=>({rows:[{intent:{op:'grant',entitlementId:id,allocationRevision:0,allocationState:'missing',billingRevision:8}}]})} as unknown as Pick<Pool,'query'|'connect'>;
+  let delivery=0;
+  const result=await reconcileReplacementAwgOnce(q,t.release,{sshIdentityFile:'/unused',knownHostsFile:'/unused'},t.f.controller.privateKey,'9'.repeat(64),
+  {deliver:async()=>{delivery++;return {status:'idle' as const};},now:()=>now});
+  assert.equal(result,'staged');assert.equal(delivery,1);assert.ok(t.calls.some(c=>c.sql.startsWith('INSERT INTO vpn_awg_replacement_allocations')));
+  assert.throws(()=>parseReplacementAwgIntent({op:'grant',entitlementId:id,allocationRevision:0,allocationState:'applied',billingRevision:8}));
+  const race=setup('fi',{existing:{peer_public_key:peer,client_ipv4:'10.73.92.8',revision:1,state:'applied'}});
+  await assert.rejects(stageReplacementCustomerCommand(race.db,race.release,{op:'grant',entitlementId:id,peerPublicKey:peer,expectedBillingRevision:8,expectedAllocationRevision:0,expectedAllocationState:'missing'},race.f.controller.privateKey,now));
+});

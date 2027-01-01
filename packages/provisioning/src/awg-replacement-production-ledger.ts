@@ -80,7 +80,7 @@ export async function stageReplacementCustomerCommand(db:Db,r:VerifiedReplacemen
     require(existing.rows.length<=1);
     const old=existing.rows[0];
     if(input.expectedAllocationRevision!==undefined||input.expectedAllocationState!==undefined)
-      require(old?.revision===input.expectedAllocationRevision&&old?.state===input.expectedAllocationState,'Stale allocation');
+      require(input.expectedAllocationRevision===0&&input.expectedAllocationState==='missing'?!old:old?.revision===input.expectedAllocationRevision&&old?.state===input.expectedAllocationState,'Stale allocation');
     let peer:string,ip:string;
     if(old){
       require(peerKey(old.peer_public_key)&&old.peer_public_key!==r.node.syntheticPeerPublicKey&&address(r,old.client_ipv4)&&
