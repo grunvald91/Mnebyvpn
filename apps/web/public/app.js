@@ -467,14 +467,16 @@ function renderProxyBonusBox(item,data){
   }
   if(mtLinks.length){
     container.append(node('h4','',wsLinks.length?'Резервный MTProto-прокси':'Ваш Telegram-прокси · бесплатно с DNS'));
-    for(const link of mtLinks){
+    const hasRussianEntry=mtLinks.some(link=>link.route==='ru');
+    for(const link of [...mtLinks].sort((a,b)=>a.route===b.route?0:a.route==='ru'?-1:b.route==='ru'?1:0)){
       if(!['direct','ru'].includes(link.route))continue;
       const address=node('div','',link.host+':'+link.port);
-      const header=node('strong','',link.route==='direct'?'Напрямую через зарубежный сервер':'Через российский сервер');
+      const header=node('strong','',link.route==='ru'?'Через российский сервер (основной)':hasRussianEntry?'Напрямую через зарубежный сервер (резервный)':'Напрямую через зарубежный сервер');
       const anchor=node('a','button button-secondary','Подключить MTProto');
       let target=null;
       try{target=new URL(link.url);}catch{}
-      if(!target||target.protocol!=='https:'||target.hostname!=='t.me'||target.pathname!=='/proxy')continue;
+      if(!target||target.protocol!=='https:'||target.hostname!=='t.me'||target.pathname!=='/proxy'||
+         target.searchParams.get('server')!==link.host||target.searchParams.get('port')!==String(link.port))continue;
       anchor.href=target.href;
       anchor.target='_blank';
       anchor.rel='noopener noreferrer';

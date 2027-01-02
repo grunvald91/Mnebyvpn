@@ -12,46 +12,60 @@ const other='22222222-2222-4222-8222-222222222222';
 const name='dns_0123456789abcdef01234567';
 const key='a'.repeat(64);
 const raw='1234567890abcdef1234567890abcdef';
-const routes=[
-  {route:'direct' as const,host:'89.125.90.101',port:9446},
-  {route:'ru' as const,host:'188.120.254.223',port:8443},
-];
-test('exactly two non-443 distinct public routes are required',()=>{
+const direct={route:'direct' as const,host:'89.125.90.101',port:9446};
+const russian={route:'ru' as const,host:'tg-ru.servgo.ru',port:443};
+const routes=[russian,direct];
+const legacyRu={route:'ru' as const,host:'188.120.254.223',port:8443};
+test('exact verified Russian primary and direct fallback, no legacy or arbitrary hosts/ports',()=>{
   assert.deepEqual(parseBonusRoutes(JSON.stringify(routes)),routes);
+  assert.deepEqual(parseBonusRoutes(JSON.stringify([...routes].reverse())),routes);
   for(const malformed of [
-    '', '{', '[]',
-    JSON.stringify([{...routes[0]}]),
-    JSON.stringify([{...routes[0]},{...routes[0]}]),
-    JSON.stringify([{...routes[0],port:443},routes[1]]),
-    JSON.stringify([{...routes[0],host:'127.0.0.1'},routes[1]]),
-    JSON.stringify([{...routes[0],port:0},routes[1]]),
-    JSON.stringify([{...routes[0],evil:'secret'},routes[1]]),
+    '', '{', '[]', JSON.stringify([direct]), JSON.stringify([russian]),
+    JSON.stringify([direct,direct]),JSON.stringify([russian,russian]),
+    JSON.stringify([direct,legacyRu]),
+    JSON.stringify([{...russian,host:'62.173.154.194'},direct]),
+    JSON.stringify([{...russian,host:'relay.servgo.ru'},direct]),
+    JSON.stringify([{...russian,host:'proxy.mnebyvpn.site'},direct]),
+    JSON.stringify([{...russian,port:9446},direct]),
+    JSON.stringify([{...russian,port:2052},direct]),
+    JSON.stringify([russian,{...direct,port:443}]),
+    JSON.stringify([russian,{...direct,host:'127.0.0.1'}]),
+    JSON.stringify([{...russian,port:'443'},direct]),
+    JSON.stringify([{...russian,evil:'secret'},direct]),
   ])assert.equal(parseBonusRoutes(malformed),null);
 });
-test('verified owner route is exactly one direct :9446; public still needs two',()=>{
-  const privateRoutes=[routes[0]];
+test('owner direct-only rollback remains exact; new two-route links preserve the same key',()=>{
+  const privateRoutes=[direct];
   assert.deepEqual(parseOwnerProxyRoutes(JSON.stringify(privateRoutes)),privateRoutes);
+  assert.deepEqual(parseOwnerProxyRoutes(JSON.stringify([...routes].reverse())),routes);
   assert.equal(parseBonusRoutes(JSON.stringify(privateRoutes)),null);
-  const links=makeOwnerProxyLinks(raw,'xapi.ozon.ru',privateRoutes);
-  assert.equal(links.length,1);
-  const direct=new URL(links[0].url);
-  assert.equal(direct.hostname,'t.me');
-  assert.equal(direct.pathname,'/proxy');
-  assert.equal(direct.searchParams.get('server'),'89.125.90.101');
-  assert.equal(direct.searchParams.get('port'),'9446');
-  assert.equal(direct.searchParams.get('secret'),'ee'+raw+
-    Buffer.from('xapi.ozon.ru','utf8').toString('hex'));
-  for(const bad of [
-    routes, [routes[1]], [{...routes[0],port:8443}],
-    [{...routes[0],host:'188.120.254.223'}],
-    [{...routes[0],host:'127.0.0.1'}],
-    [{...routes[0],extra:'unsafe'}], [],
-  ]){
+  const old=makeOwnerProxyLinks(raw,'xapi.ozon.ru',privateRoutes);
+  assert.equal(old.length,1);
+  const links=makeOwnerProxyLinks(raw,'xapi.ozon.ru',routes);
+  assert.deepEqual(links.map(l=>l.route),['ru','direct']);
+  assert.equal(links[1].url,old[0].url);
+  assert.equal(links[1].tgUrl,old[0].tgUrl);
+  assert.match(links[0].label,/основной/);assert.match(links[1].label,/резервный/);
+  assert.doesNotMatch(old[0].label,/резервный/);
+  for(const link of links){
+    const u=new URL(link.url),tg=new URL(link.tgUrl);
+    assert.equal(u.hostname,'t.me');assert.equal(u.pathname,'/proxy');
+    assert.equal(u.searchParams.get('server'),link.host);
+    assert.equal(u.searchParams.get('port'),String(link.port));
+    assert.equal(u.searchParams.get('secret'),'ee'+raw+Buffer.from('xapi.ozon.ru','utf8').toString('hex'));
+    assert.equal(tg.searchParams.get('secret'),u.searchParams.get('secret'));
+  }
+  for(const bad of [[russian],[legacyRu],[direct,legacyRu],[{...direct,port:8443}],
+    [{...direct,host:'188.120.254.223'}],[{...direct,host:'127.0.0.1'}],
+    [{...direct,extra:'unsafe'}],[]]){
     assert.equal(parseOwnerProxyRoutes(JSON.stringify(bad)),null);
     assert.throws(()=>makeOwnerProxyLinks(raw,'xapi.ozon.ru',bad as never));
   }
-  assert.throws(()=>makeBonusLinks(raw,'xapi.ozon.ru',privateRoutes),
-    /Unverified MTProxy routes/);
+  assert.throws(()=>makeBonusLinks(raw,'xapi.ozon.ru',privateRoutes),/Unverified MTProxy routes/);
+  for(const wrong of ['media.bandbook.site','www.ozon.ru','www.google.com']){
+    assert.throws(()=>makeOwnerProxyLinks(raw,wrong,routes),/Invalid MTProxy profile/);
+    assert.throws(()=>makeBonusLinks(raw,wrong,routes),/Invalid MTProxy profile/);
+  }
 });
 test('AES-GCM MTProxy secret is bound to entitlement and username',()=>{
   const box=sealProxySecret(raw,key,id,name);
@@ -65,7 +79,7 @@ test('AES-GCM MTProxy secret is bound to entitlement and username',()=>{
   assert.throws(()=>sealProxySecret('not-a-secret',key,id,name));
 });
 test('two Telegram links include host, port and correct EE FakeTLS domain',()=>{
-  const links=makeBonusLinks(raw,'media.bandbook.site',routes);
+  const links=makeBonusLinks(raw,'xapi.ozon.ru',routes);
   assert.equal(links.length,2);
   for(const entry of links){
     const url=new URL(entry.url);
@@ -76,7 +90,7 @@ test('two Telegram links include host, port and correct EE FakeTLS domain',()=>{
     assert.equal(url.searchParams.get('server'),entry.host);
     assert.equal(url.searchParams.get('port'),String(entry.port));
     assert.equal(url.searchParams.get('secret'),
-      'ee'+raw+Buffer.from('media.bandbook.site').toString('hex'));
+      'ee'+raw+Buffer.from('xapi.ozon.ru').toString('hex'));
     assert.equal(tg.searchParams.get('secret'),url.searchParams.get('secret'));
   }
 });
@@ -86,7 +100,7 @@ test('owner-only Telemt release requires separate route and revoker attestations
     MNEBYVPN_OFFLINE_MTPROXY_ROUTES_VERIFIED:'yes',
     MNEBYVPN_OFFLINE_MTPROXY_REVOKER_VERIFIED:'yes',
     WEB_DNS_MT_PROXY_BONUS_KEY:key,
-    MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([routes[0]]),
+    MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([direct]),
   };
   assert.equal(ownerProxyReleaseReady({}),false);
   assert.equal(ownerProxyReleaseReady(env),true);
@@ -101,20 +115,25 @@ test('owner-only Telemt release requires separate route and revoker attestations
   }
   assert.equal(bonusReleaseReady(env),false,'public sale must remain gated');
 });
-test('owner release never accepts unverified RU or public two-route settings',()=>{
+test('owner RU route requires a distinct verified RU flag; public stays gated',()=>{
   const privateEnv={
     MNEBYVPN_OFFLINE_MTPROXY_ISSUE_ENABLED:'yes',
     MNEBYVPN_OFFLINE_MTPROXY_ROUTES_VERIFIED:'yes',
     MNEBYVPN_OFFLINE_MTPROXY_REVOKER_VERIFIED:'yes',
     WEB_DNS_MT_PROXY_BONUS_KEY:key,
-    MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([routes[0]]),
+    MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([direct]),
   };
   assert.equal(ownerProxyReleaseReady(privateEnv),true);
   assert.equal(ownerProxyReleaseReady({
     ...privateEnv,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify(routes),
   }),false);
+  const verified={...privateEnv,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify(routes),MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED:'yes'};
+  assert.equal(ownerProxyReleaseReady(verified),true);
+  assert.equal(ownerProxyReleaseReady({...verified,MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED:'no'}),false);
+  assert.equal(ownerProxyReleaseReady({...verified,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([direct,legacyRu])}),false);
+  assert.equal(bonusReleaseReady(verified),false);
   assert.equal(ownerProxyReleaseReady({
-    ...privateEnv,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([routes[1]]),
+    ...privateEnv,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:JSON.stringify([russian]),
   }),false);
   assert.equal(ownerProxyReleaseReady({
     ...privateEnv,MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON:undefined,
@@ -126,11 +145,13 @@ test('release fails closed unless real E2E and revocation are both attested',()=
   const env={
     WEB_DNS_MT_PROXY_BONUS_ENABLED:'yes',
     WEB_DNS_MT_PROXY_BONUS_E2E_VERIFIED:'yes',
+    WEB_DNS_MT_PROXY_REGULAR_PATH_VERIFIED:'yes',
     WEB_DNS_MT_PROXY_BONUS_REVOKER_VERIFIED:'yes',
     WEB_DNS_MT_PROXY_BONUS_KEY:key,
     WEB_DNS_MT_PROXY_BONUS_ROUTES_JSON:JSON.stringify(routes),
   };
   assert.equal(bonusReleaseReady({}),false);
+  assert.equal(bonusReleaseReady({...env,WEB_DNS_MT_PROXY_REGULAR_PATH_VERIFIED:undefined}),false);
   assert.equal(bonusReleaseReady({...env,WEB_DNS_MT_PROXY_BONUS_REVOKER_VERIFIED:'no'}),false);
   assert.equal(bonusReleaseReady({...env,WEB_DNS_MT_PROXY_BONUS_KEY:''}),false);
   assert.equal(bonusReleaseReady({...env,WEB_DNS_MT_PROXY_BONUS_ROUTES_JSON:'[]'}),false);
@@ -151,17 +172,21 @@ test('customer secret delivery is backed by paid, active, owned DNS entitlement 
     assert.deepEqual(values,[id,other,'smart_dns','ACTIVE','PAID','bundle',10080]);
     return {rows:[{
       entitlement_id:other,telemt_username:name,secret_box:box,
-      tls_domain:'media.bandbook.site',expires_at:new Date('2026-12-12T00:00:00Z'),
+      tls_domain:'xapi.ozon.ru',expires_at:new Date('2026-12-12T00:00:00Z'),
     }]};
   }};
   const result=await loadCustomerProxyBonus(db as never,id,other,key,routes);
   assert.equal(called,1);
-  assert.equal(result?.links.length,2);
+  assert.deepEqual(result?.links.map(l=>l.route),['ru','direct']);
+  assert.equal(result?.links[0].host,'tg-ru.servgo.ru');
+  assert.equal(result?.links[1].host,'89.125.90.101');
   assert.equal(result?.expiresAt,'2026-12-12T00:00:00.000Z');
   const none=await loadCustomerProxyBonus({query:async()=>({rows:[]})} as never,id,other,key,routes);
   assert.equal(none,null);
   assert.equal(await loadCustomerProxyBonus(db as never,id,'not-a-uuid',key,routes),null);
   assert.equal(called,1);
+  const wrongSni=await loadCustomerProxyBonus({query:async()=>({rows:[{entitlement_id:other,telemt_username:name,secret_box:box,tls_domain:'media.bandbook.site',expires_at:new Date('2026-12-12T00:00:00Z')}]})} as never,id,other,key,routes);
+  assert.equal(wrongSni,null);
 });
 
 test('WebSocket proxy validates routes, encodes 0x70 marked token and enforces paid smart_dns ownership',async()=>{

@@ -309,7 +309,7 @@ export async function showOfflineSale(
         }catch{/* Never expose ciphertext or customer secrets in errors. */}
         if(bonus)for(const p of bonus.links){
           lines.push('\n📨 Telegram-прокси ('+p.label+'):\n'+p.url);
-          buttons.push([{text:'📋 Прокси · '+p.route,copy_text:{text:p.url}}]);
+          buttons.push([{text:'📋 Прокси · '+(p.route==='ru'?'Россия':'зарубежный'),copy_text:{text:p.url}}]);
         }
         if(!bonus)lines.push('\nTelegram-прокси: ожидается подтверждение Telemt.');
       }

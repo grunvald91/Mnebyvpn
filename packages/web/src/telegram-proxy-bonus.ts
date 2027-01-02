@@ -16,44 +16,39 @@ function validDomain(s:string):boolean {
     s.split('.').every(part=>part.length>=1&&part.length<=63&&
       !part.startsWith('-')&&!part.endsWith('-'));
 }
-export function parseBonusRoutes(raw:string|undefined):ProxyBonusRoute[]|null{
+// The two endpoints below are independently wire-verified on the replacement
+// deployment. The standard RU entry is SNI-specific: its FakeTLS name must be
+// xapi.ozon.ru, not an arbitrary legacy camouflage domain.
+const verifiedDirectRoute:ProxyBonusRoute={route:'direct',host:'89.125.90.101',port:9446};
+const verifiedRuRoute:ProxyBonusRoute={route:'ru',host:'tg-ru.servgo.ru',port:443};
+const verifiedTlsDomain='xapi.ozon.ru';
+function parseVerifiedRoutes(raw:string|undefined,allowDirectOnly:boolean):ProxyBonusRoute[]|null{
   if(!raw)return null;
   try{
     const input:unknown=JSON.parse(raw);
-    if(!Array.isArray(input)||input.length!==2)return null;
-    const routes:ProxyBonusRoute[]=[];
+    if(!Array.isArray(input)||!(input.length===2||allowDirectOnly&&input.length===1))return null;
+    const seen=new Set<ProxyBonusRoute['route']>();
     for(const entry of input){
       if(!entry||typeof entry!=='object'||Array.isArray(entry))return null;
       const e=entry as Record<string,unknown>;
       if(Object.keys(e).sort().join(',')!=='host,port,route')return null;
-      if(e.route!=='direct'&&e.route!=='ru')return null;
-      if(typeof e.host!=='string'||!validHost(e.host))return null;
-      if(!Number.isSafeInteger(e.port)||Number(e.port)<1024||
-        Number(e.port)>65535||Number(e.port)===443)return null;
-      routes.push({route:e.route,host:e.host,port:e.port as number});
+      const expected=e.route==='direct'?verifiedDirectRoute:e.route==='ru'?verifiedRuRoute:null;
+      if(!expected||e.host!==expected.host||e.port!==expected.port||seen.has(expected.route))return null;
+      seen.add(expected.route);
     }
-    if(routes[0].route===routes[1].route||
-       (routes[0].host===routes[1].host&&routes[0].port===routes[1].port))return null;
-    return routes.sort((a,b)=>a.route==='direct'?-1:1);
+    if(!seen.has('direct')||input.length===2&&!seen.has('ru'))return null;
+    return seen.has('ru')?[{...verifiedRuRoute},{...verifiedDirectRoute}]:[{...verifiedDirectRoute}];
   }catch{return null;}
 }
-/** Private-owner sale: only the independently checked direct Telemt ingress.
- * Public MTProxy releases keep their existing two-route contract unchanged.
- * Adding a Russian relay requires a separate verification and code review.
- */
+/** Public issuance has a separate paid-customer readiness gate. No legacy
+ * host, arbitrary SNI route, numeric Russian IP, or unreviewed port is accepted. */
+export function parseBonusRoutes(raw:string|undefined):ProxyBonusRoute[]|null{
+  return parseVerifiedRoutes(raw,false);
+}
+/** Preserve the prior direct-only owner config for rollback, or accept the
+ * independently checked RU primary plus the original direct fallback. */
 export function parseOwnerProxyRoutes(raw:string|undefined):ProxyBonusRoute[]|null{
-  if(!raw)return null;
-  try{
-    const parsed:unknown=JSON.parse(raw);
-    if(!Array.isArray(parsed)||parsed.length!==1)return null;
-    const one=parsed[0];
-    if(!one||typeof one!=='object'||Array.isArray(one))return null;
-    const route=one as Record<string,unknown>;
-    if(Object.keys(route).sort().join(',')!=='host,port,route')return null;
-    if(route.route!=='direct'||route.host!=='89.125.90.101'||route.port!==9446)
-      return null;
-    return [{route:'direct',host:'89.125.90.101',port:9446}];
-  }catch{return null;}
+  return parseVerifiedRoutes(raw,true);
 }
 
 function keyOf(value:string):Buffer{
@@ -98,7 +93,7 @@ export function openProxySecret(
 function makeCheckedBonusLinks(
   secret:string,tlsDomain:string,checked:ProxyBonusRoute[],
 ):ProxyBonusLink[]{
-  if(!hexSecret.test(secret)||!validDomain(tlsDomain))
+  if(!hexSecret.test(secret)||!validDomain(tlsDomain)||tlsDomain!==verifiedTlsDomain)
     throw new Error('Invalid MTProxy profile');
   const fakeTlsSecret='ee'+secret.toLowerCase()+
     Buffer.from(tlsDomain,'ascii').toString('hex');
@@ -108,7 +103,7 @@ function makeCheckedBonusLinks(
     }).toString();
     return {
       ...route,
-      label:route.route==='direct'?'Напрямую через зарубежный сервер':'Через российский сервер',
+      label:route.route==='ru'?'Через российский сервер (основной)':checked.some(r=>r.route==='ru')?'Напрямую через зарубежный сервер (резервный)':'Напрямую через зарубежный сервер',
       url:'https://t.me/proxy?'+query,
       tgUrl:'tg://proxy?'+query,
     };
@@ -122,7 +117,7 @@ export function makeBonusLinks(
   if(!checked)throw new Error('Unverified MTProxy routes');
   return makeCheckedBonusLinks(secret,tlsDomain,checked);
 }
-/** Private contract: never give owners an unverified Russian route. */
+/** Private contract: only exact independently verified endpoints. */
 export function makeOwnerProxyLinks(
   secret:string,tlsDomain:string,routes:ProxyBonusRoute[],
 ):ProxyBonusLink[]{
@@ -159,7 +154,7 @@ export async function loadCustomerProxyBonus(
     "b.verified_at>clock_timestamp()-($7::integer * interval '1 minute') LIMIT 1";
   const {rows}=await db.query(sql,[accountId,entitlementId,'smart_dns','ACTIVE','PAID','bundle',maxVerificationAgeMinutes]);
   const row=(rows as BonusRow[])[0];
-  if(!row)return null;
+  if(!row||row.tls_domain!==verifiedTlsDomain)return null;
   const secret=openProxySecret(row.secret_box,keyHex,row.entitlement_id,row.telemt_username);
   return {expiresAt:row.expires_at.toISOString(),
     links:ownerOnly?makeOwnerProxyLinks(secret,row.tls_domain,routes):
@@ -168,14 +163,16 @@ export async function loadCustomerProxyBonus(
 /** Owner-only private-sale release; does not enable public DNS/MTProxy offers.
  * Requires documented gateway, end-to-end route and runtime revoke verification. */
 export function ownerProxyReleaseReady(env:NodeJS.ProcessEnv):boolean{
+  const routes=parseOwnerProxyRoutes(env.MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON);
   return env.MNEBYVPN_OFFLINE_MTPROXY_ISSUE_ENABLED==='yes' &&
     env.MNEBYVPN_OFFLINE_MTPROXY_ROUTES_VERIFIED==='yes' &&
     env.MNEBYVPN_OFFLINE_MTPROXY_REVOKER_VERIFIED==='yes' &&
     hexKey.test(env.WEB_DNS_MT_PROXY_BONUS_KEY??'') &&
-    parseOwnerProxyRoutes(env.MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON)!==null;
+    routes!==null&&(!routes.some(r=>r.route==='ru')||env.MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED==='yes');
 }
 export function bonusReleaseReady(env:NodeJS.ProcessEnv):boolean{
   return env.WEB_DNS_MT_PROXY_BONUS_ENABLED==='yes' &&
+    env.WEB_DNS_MT_PROXY_REGULAR_PATH_VERIFIED==='yes' &&
     env.WEB_DNS_MT_PROXY_BONUS_E2E_VERIFIED==='yes' &&
     env.WEB_DNS_MT_PROXY_BONUS_REVOKER_VERIFIED==='yes' &&
     hexKey.test(env.WEB_DNS_MT_PROXY_BONUS_KEY??'') &&
