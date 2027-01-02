@@ -233,6 +233,7 @@ test('private owner sale exposes only the direct verified Telemt link, hides sta
   const keys=[
     'MNEBYVPN_OFFLINE_MTPROXY_ISSUE_ENABLED',
     'MNEBYVPN_OFFLINE_MTPROXY_ROUTES_VERIFIED',
+    'MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED',
     'MNEBYVPN_OFFLINE_MTPROXY_REVOKER_VERIFIED',
     'MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON',
     'WEB_DNS_MT_PROXY_BONUS_KEY',
@@ -263,6 +264,24 @@ test('private owner sale exposes only the direct verified Telemt link, hides sta
       'ee'+secret+Buffer.from('xapi.ozon.ru').toString('hex'));
     assert.doesNotMatch(view.text,/188\.120\.254\.223/);
     assert.equal((await showOfflineSale(pool,op,op,orderId!,true,false,null)).text,view.text);
+    // A pre-existing direct-only attestation must not activate the new RU path.
+    process.env.MNEBYVPN_OFFLINE_MTPROXY_ROUTES_JSON=
+      '[{"route":"direct","host":"89.125.90.101","port":9446},{"route":"ru","host":"tg-ru.servgo.ru","port":443}]';
+    delete process.env.MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED;
+    assert.doesNotMatch((await showOfflineSale(pool,op,op,orderId!,true,false,null)).text,
+      /https:\/\/t\.me\/proxy\?/);
+    process.env.MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED='yes';
+    const both=await showOfflineSale(pool,op,op,orderId!,true,false,null);
+    const issued=[...both.text.matchAll(/https:\/\/t\.me\/proxy\?[^\s]+/g)].map(x=>new URL(x[0]));
+    assert.equal(issued.length,2);
+    assert.equal(issued[0].searchParams.get('server'),'tg-ru.servgo.ru');
+    assert.equal(issued[0].searchParams.get('port'),'443');
+    assert.equal(issued[1].href,parsed.href);
+    assert.equal(issued[0].searchParams.get('secret'),parsed.searchParams.get('secret'));
+    assert.match(both.text,/российский сервер \(основной\)/);
+    assert.match(both.text,/зарубежный сервер \(резервный\)/);
+    assert.doesNotMatch(both.text,/188\.120\.254\.223/);
+    assert.equal((await showOfflineSale(pool,op,op,orderId!,true,false,null)).text,both.text);
 
     // A valid-looking but incorrect decryption key MUST fail closed without
     // crashing the entire owner's sale card (VPN/DNS remain inspectable).
