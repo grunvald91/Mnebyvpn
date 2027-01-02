@@ -34,33 +34,33 @@ jobs:
            };
            const property='sc-domain:servgo.ru';
            const base='https://www.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property);
-           const target='https://promo.servgo.ru/';
-           const publicChecks=await Promise.all([target,target+'robots.txt',target+'sitemap.xml'].map(async u=>{
+           const slugs=['salon-krasoty','programma-dlya-zapisi-klientov-po-vremeni','fill-empty-slots-in-beauty-salon','avtomatizatsiya-bronirovaniya','avtomatizatsiya-zapis','servis-onlayn-zapisi-klientov'];
+           const markers=['если клиенты пишут в мессенджер','Пять проверок календаря','расчёт на двух окнах'];
+           const pages=slugs.map(s=>'https://servgo.ru/blog/'+s);
+           const dates=[{startDate:'2026-12-01',endDate:'2026-12-18'},{startDate:'2026-12-22',endDate:'2026-12-30'}];
+           const records=[];
+           for(let i=0;i<pages.length;i++){
+             const target=pages[i];
+             let publicCheck;
              try{
-              const r=await fetch(u,{redirect:'follow',signal:AbortSignal.timeout(20000)});
-              const content=await r.text();
-              if(content.length>3000000) throw Error();
-              return {url:u,http:r.status,final:r.url,robotsHeader:r.headers.get('x-robots-tag'),
-               title:u===target?content.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]:undefined,
-               canonical:u===target?content.match(/<link[^>]*rel=["']canonical["'][^>]*>/i)?.[0]:undefined,
-               robots:u===target?content.match(/<meta[^>]*name=["']robots["'][^>]*>/i)?.[0]:undefined,
-               robotsText:u.endsWith('robots.txt')?content.slice(0,2000):undefined,
-               isSitemap:u.endsWith('sitemap.xml')?/<(?:urlset|sitemapindex)\b/i.test(content):undefined,
-               sitemapIncludesTarget:u.endsWith('sitemap.xml')?content.includes('<loc>'+target+'</loc>'):undefined};
-             }catch{return {url:u,http:'error'};}
-           }));
-           const r=await fetch('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({inspectionUrl:target,siteUrl:property,languageCode:'ru-RU'})});
-           const v=r.ok?(await r.json()).inspectionResult?.indexStatusResult??{}:{};
-           const {verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime}=v;
-           const days=d=>new Date(Date.now()-d*86400000).toISOString().slice(0,10);
-           const startDate=days(31),endDate=days(3);
-           let metrics;
-           try{const response=await call(base+'/searchAnalytics/query',{startDate,endDate,type:'web',dataState:'final',aggregationType:'byPage',dimensionFilterGroups:[{filters:[{dimension:'page',operator:'equals',expression:target}]}],rowLimit:1});metrics={http:200,rows:(response.rows??[]).map(({clicks,impressions,ctr,position})=>({clicks,impressions,ctr,position}))};}catch{metrics={http:'error'};}
-           const doc={property,target,publicChecks,measured:new Date().toISOString(),inspection:{http:r.status,verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime},startDate,endDate,metrics};
+               const page=await fetch(target,{redirect:'error',signal:AbortSignal.timeout(20000)});
+               const html=await page.text();
+               publicCheck={http:page.status,marker:i<3?html.includes(markers[i]):null,canonical:html.match(/<link[^>]*rel=["']canonical["'][^>]*>/i)?.[0],robots:page.headers.get('x-robots-tag')};
+             }catch{publicCheck={http:'error'};}
+             const r=await fetch('https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({inspectionUrl:target,siteUrl:property,languageCode:'ru-RU'})});
+             const v=r.ok?(await r.json()).inspectionResult?.indexStatusResult??{}:{};
+             const {verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime}=v;
+             const metrics=[];
+             for(const period of dates){
+               try{const response=await call(base+'/searchAnalytics/query',{...period,type:'web',dataState:'final',aggregationType:'byPage',dimensionFilterGroups:[{filters:[{dimension:'page',operator:'equals',expression:target}]}],rowLimit:1});metrics.push({...period,http:200,rows:(response.rows??[]).map(({clicks,impressions,ctr,position})=>({clicks,impressions,ctr,position}))});}catch{metrics.push({...period,http:'error'});}
+             }
+             records.push({target,publicCheck,inspection:{http:r.status,verdict,coverageState,robotsTxtState,indexingState,pageFetchState,googleCanonical,userCanonical,lastCrawlTime},metrics});
+           }
+           const doc={property,measured:new Date().toISOString(),records};
            const key=randomBytes(32),nonce=randomBytes(12);
            const cipher=createCipheriv('aes-256-gcm',key,nonce);
            const data=Buffer.concat([cipher.update(JSON.stringify(doc),'utf8'),cipher.final()]);
-           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA8MLmo7NDzbmdq7QJtGAVWgvUKv1pqUAFTyd6LFQ6h+DwfBR9ll2oM/T3NnZ4bG91MoxvMxyqwCyHyvhsN6QF35x+sCAv/0m4PIh5D+BIQ1WmwEuc5t/uTIRWbzCgFHk02MFkrE3sBl4Ic9uyn0iGsYbsBN37os2XGoR+rExuePXR62tnSv4YHY7/nJxjle+hb+oBl9WCSMt/JY3zvYeG9yMOHml5WNG//nwvJb8q6OqrBFYgoSwOSddM1DKqCjD0r/qqI72gEpicz8hEZq206YCtjiKvmIMvgA9+PRfX2Z5FJDVLn7cqA2ZCeS4PyNRG0OLGR63oSCmpsT8ZZwQ1Y/MrdDjkOg9BvgBOiVbO1+LigwycWWohsc2uxTMnCimJHdAEzZ5b/TLtipdFM2EPXMnFSMho0HOmNMycrk6QHSku41nax4otYphLAPeLvUeP2V0TYtRS2HZ1VX8PBqk0Nwiwj/H4aEOHPs3SXT+ooNmeOMFQXrmaBCmBRxM7ujjhAgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
+           const wrapped=publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxcOL+6XCZkux1T0rBrqleui3arjWdd82wycpGwvk2UCLp7C4opqH3DhDq4aLnIeU1SPRVhH8rTES2u0Gp2/AMOylMPgiZltZPvsMTHDMsDZGgri4rhyeo0tls2d6l27BrTqr46Sseo7CsMK7oLq7VT3BrQfhahKU/aGhmoNpwTzaLgrcA9jIdphvt2UVbFnovDpURU7OrXIbwL2t192a2iT4JzLMUB1iotbRmUMeSPVK7QxHxv++9tHC/7z8agioJ1C9MDdOp2tpl0VdzZriMlfXZmA+hQfnoT+bHsR/wyTL/4DpXqfHmHli3QVTLL8NCFeqYb7RzDLDkhXAklQFqD6omDIgTkU/ycZYnAXONyIaogkZsfrQbV2mgh2bfij+RQ9aiHS0eZkdB6ixvx89sH5VL2NtsD3fqD9yk3Man2OIASgkKFJTMIQf8LHagLFITjSBtPUQnsULS3GKeRG+NdfyAbvGftDBCrJ4z9bLGjLDuIUKEFtVI4hgwUKqe0F5AgMBAAE=','base64'),format:'der',type:'spki',oaepHash:'sha256'},key);
            const envelope=JSON.stringify({key:wrapped.toString('base64'),nonce:nonce.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')});
            console.log('SERVGO_GSC_ENCRYPTED='+Buffer.from(envelope).toString('base64'));
           }
