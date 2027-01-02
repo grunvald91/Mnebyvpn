@@ -17,6 +17,10 @@ protocol and stay unchanged.
 - Old owner readiness flags still guard the owner release. Two routes also need
   a distinct `MNEBYVPN_OFFLINE_MTPROXY_RU_E2E_VERIFIED=yes`; the previous
   direct-only attestation cannot enable RU.
+- The owner reconciler's future startup guard accepts only its exact existing
+  owner-only production flags and `xapi.ozon.ru`; a wrong domain or changed
+  scope fails before opening the DB/socket. This source safeguard is not a request
+  to restart the already-working worker during the cabinet-only route change.
 - Public regular issuance stays disabled. Its existing network, public E2E
   and revoker gates remain necessary, plus an independent
   `WEB_DNS_MT_PROXY_REGULAR_PATH_VERIFIED=yes`. Owner-only manual link checks

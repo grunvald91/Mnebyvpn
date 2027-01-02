@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseBonusRoutes,parseOwnerProxyRoutes,sealProxySecret,openProxySecret,
   makeBonusLinks,makeOwnerProxyLinks,
-  loadCustomerProxyBonus,bonusReleaseReady,ownerProxyReleaseReady,
+  loadCustomerProxyBonus,bonusReleaseReady,ownerProxyReleaseReady,ownerTelemtProvisioningReady,
   parseWsProxyRoutes,wsProxyReleaseReady,makeWsProxyLinks,loadCustomerWsProxy,
 } from '../packages/web/src/telegram-proxy-bonus.ts';
 
@@ -66,6 +66,12 @@ test('owner direct-only rollback remains exact; new two-route links preserve the
     assert.throws(()=>makeOwnerProxyLinks(raw,wrong,routes),/Invalid MTProxy profile/);
     assert.throws(()=>makeBonusLinks(raw,wrong,routes),/Invalid MTProxy profile/);
   }
+});
+test('owner provisioner refuses wrong FakeTLS domain and regular customer scope',()=>{
+  const env={MNEBYVPN_ENV:'production',DNS_MT_PROXY_BONUS_WORKER:'enabled',DNS_MT_PROXY_OWNER_ONLY:'yes',DNS_MT_PROXY_TLS_DOMAIN:'xapi.ozon.ru'};
+  assert.equal(ownerTelemtProvisioningReady(env),true);
+  for(const bad of [{...env,DNS_MT_PROXY_TLS_DOMAIN:'www.google.com'},{...env,DNS_MT_PROXY_TLS_DOMAIN:'media.bandbook.site'},{...env,DNS_MT_PROXY_OWNER_ONLY:'no',WEB_DNS_MT_PROXY_REGULAR_PATH_VERIFIED:'yes'},{...env,DNS_MT_PROXY_BONUS_WORKER:'off'},{...env,MNEBYVPN_ENV:'stage'}])assert.equal(ownerTelemtProvisioningReady(bad),false);
+  assert.equal(ownerTelemtProvisioningReady({}),false);
 });
 test('AES-GCM MTProxy secret is bound to entitlement and username',()=>{
   const box=sealProxySecret(raw,key,id,name);

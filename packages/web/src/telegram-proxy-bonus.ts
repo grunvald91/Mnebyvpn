@@ -21,7 +21,7 @@ function validDomain(s:string):boolean {
 // xapi.ozon.ru, not an arbitrary legacy camouflage domain.
 const verifiedDirectRoute:ProxyBonusRoute={route:'direct',host:'89.125.90.101',port:9446};
 const verifiedRuRoute:ProxyBonusRoute={route:'ru',host:'tg-ru.servgo.ru',port:443};
-const verifiedTlsDomain='xapi.ozon.ru';
+export const verifiedTelemtTlsDomain='xapi.ozon.ru';
 function parseVerifiedRoutes(raw:string|undefined,allowDirectOnly:boolean):ProxyBonusRoute[]|null{
   if(!raw)return null;
   try{
@@ -49,6 +49,15 @@ export function parseBonusRoutes(raw:string|undefined):ProxyBonusRoute[]|null{
  * independently checked RU primary plus the original direct fallback. */
 export function parseOwnerProxyRoutes(raw:string|undefined):ProxyBonusRoute[]|null{
   return parseVerifiedRoutes(raw,true);
+}
+
+/** The owner reconciler must never create users for an unverified FakeTLS
+ * domain or broaden into regular customer provisioning through env drift. */
+export function ownerTelemtProvisioningReady(env:NodeJS.ProcessEnv):boolean{
+  return env.MNEBYVPN_ENV==='production'&&
+    env.DNS_MT_PROXY_BONUS_WORKER==='enabled'&&
+    env.DNS_MT_PROXY_OWNER_ONLY==='yes'&&
+    env.DNS_MT_PROXY_TLS_DOMAIN===verifiedTelemtTlsDomain;
 }
 
 function keyOf(value:string):Buffer{
@@ -93,7 +102,7 @@ export function openProxySecret(
 function makeCheckedBonusLinks(
   secret:string,tlsDomain:string,checked:ProxyBonusRoute[],
 ):ProxyBonusLink[]{
-  if(!hexSecret.test(secret)||!validDomain(tlsDomain)||tlsDomain!==verifiedTlsDomain)
+  if(!hexSecret.test(secret)||!validDomain(tlsDomain)||tlsDomain!==verifiedTelemtTlsDomain)
     throw new Error('Invalid MTProxy profile');
   const fakeTlsSecret='ee'+secret.toLowerCase()+
     Buffer.from(tlsDomain,'ascii').toString('hex');
@@ -154,7 +163,7 @@ export async function loadCustomerProxyBonus(
     "b.verified_at>clock_timestamp()-($7::integer * interval '1 minute') LIMIT 1";
   const {rows}=await db.query(sql,[accountId,entitlementId,'smart_dns','ACTIVE','PAID','bundle',maxVerificationAgeMinutes]);
   const row=(rows as BonusRow[])[0];
-  if(!row||row.tls_domain!==verifiedTlsDomain)return null;
+  if(!row||row.tls_domain!==verifiedTelemtTlsDomain)return null;
   const secret=openProxySecret(row.secret_box,keyHex,row.entitlement_id,row.telemt_username);
   return {expiresAt:row.expires_at.toISOString(),
     links:ownerOnly?makeOwnerProxyLinks(secret,row.tls_domain,routes):

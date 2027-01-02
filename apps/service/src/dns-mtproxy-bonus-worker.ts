@@ -7,13 +7,12 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {TelemtAdminClient,reconcileDnsProxyBonuses}
   from '../../../packages/web/src/telegram-proxy-provisioning.ts';
+import {ownerTelemtProvisioningReady} from '../../../packages/web/src/telegram-proxy-bonus.ts';
 import {createTelemtUnixTransport,OWNER_TELEMT_SSH_SOCKET}
   from '../../../packages/web/src/telegram-proxy-unix-transport.ts';
 
 async function main():Promise<void>{
-  if(process.env.MNEBYVPN_ENV!=='production'||
-     process.env.DNS_MT_PROXY_BONUS_WORKER!=='enabled'||
-     process.env.DNS_MT_PROXY_OWNER_ONLY!=='yes')
+  if(!ownerTelemtProvisioningReady(process.env))
     throw Error('MTProxy provisioning worker not activated');
   const url=process.env.DATABASE_URL??'';
   if(!url.startsWith('postgresql://'))throw Error('Canonical PostgreSQL is required');
